@@ -189,7 +189,7 @@ run-agent: build-agent
 	./$(BINARY_AGENT) -config configs/config.yaml
 
 ## dev-frontend: 前端开发模式（热更新 + API 代理）
-dev-frontend:
+run-web:
 	@if [ -z "$(FRONTEND_GATE_PATH)" ]; then \
 		echo "未从 $(CONFIG_FILE) 读取到 api.login_path；请先启动 API 生成入口，或手动执行 VITE_NX_GATE_PATH=/nx-xxx make dev-frontend"; \
 		exit 1; \

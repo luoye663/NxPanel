@@ -28,17 +28,23 @@
 
 ## 配置服务地址和授权
 
-发行版已内置服务地址、且只复用构建服务的签名缓存时，**不需要额外配置**。如果运行时留空，构建时也没有内置地址，则没有默认域名，也不会访问 GitHub。此时请向运营方索取实际 HTTPS 源站。需要配置源站或构建令牌时，把下列设置交给 **Agent**，不要填到浏览器或面板登录信息中：
+发行版已内置服务地址、且只复用构建服务的签名缓存时，**不需要额外配置**。否则向运营方索取 HTTPS 源站或构建令牌，把所需的设置交给 **Agent**，不要填到浏览器或面板登录信息中：
 
 ```dotenv
 NXPANEL_MODULE_STORE_URL=https://modules.example.com
 NXPANEL_MODULE_BUILD_TOKEN=替换为运营方发放的令牌
 ```
 
-地址只能是受信任的 HTTPS 源站；只需要设置的项才填写。覆盖服务地址不会替换 Agent 内置的根公钥。源必须提供由同一根签发的授权清单；仅改地址不能绕过签名校验。Agent 不直连 GitHub：源码清单和脚本由服务同步，`.so` 由服务自行构建并签名。
+地址只能是受信任的 HTTPS 源站，不加 `/v1/` 或其他子路径。覆盖服务地址不会替换 Agent 内置的根公钥，服务必须提供由同一根签发的授权清单。Agent 不直连 GitHub：源码清单和脚本由服务同步，`.so` 由服务自行构建并签名。
 
 - **宿主机（systemd）**：把变量保存到仅 root 可读的 `/etc/nxpanel-module-store.env`（`0600`）。执行 `sudo systemctl edit nxpanel-agent`，在 `[Service]` 下添加 `EnvironmentFile=/etc/nxpanel-module-store.env`，再执行 `sudo systemctl restart nxpanel-agent`。
 - **Docker Compose**：在 NxPanel 部署目录的 `.env` 中设置变量；确认使用支持这些变量的 Compose 模板。改环境变量需要重建容器，不是 `docker restart`。若已有在线安装的模块，先按下一节的步骤处理，再用原 profile 执行 `docker compose --profile nginx up -d` 或 `docker compose --profile openresty up -d`。
+
+### 服务地址的默认行为
+
+制作 NxPanel 发行版时，可在二进制和 Docker 镜像的构建环境中用 `NXPANEL_MODULE_STORE_URL` 内置 HTTPS 源站；`NXPANEL_ROOT_PUBLIC_KEY` 与构建服务镜像使用同一根公钥。构建令牌只在 Agent 运行时配置。
+
+Agent 运行时填写了有效地址就使用该地址；留空则使用发行版内置地址。两处都未配置时，在线目录显示「未配置官方模块服务地址」，没有默认域名，也不回退到 GitHub。运行时填写的非空地址无效时，也不会回退到内置地址。例如，配置 `https://modules.example.com` 后，Agent 会请求 `https://modules.example.com/v1/trust.json`。
 
 ## 卸载、升级和排查
 
