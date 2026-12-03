@@ -63,10 +63,10 @@
    go run ./cmd/nxpanel-update-package -keygen /path/to/new-key-dir -key-id release-1
    ```
 
-2. 将 `trust.pub` 的内容设为 GitHub 仓库变量 `NXPANEL_UPDATE_TRUST_KEYS`，将 `signing.key` 的内容设为受保护的 `release-signing` 环境机密 `NXPANEL_UPDATE_SIGNING_KEYS`。将环境限制到 `main` 并要求审核；私钥不提交到仓库，不进入镜像或普通 CI。
-3. 按 [Release 流程](../../README.md#release-流程)发起发布。正式版使用 `vX.Y.Z`；预发布版使用 `vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`，不会覆盖稳定镜像标签。发布保留完整安装包，另为两个 Linux 架构生成签名更新包。API 和更新器分别以编译内置公钥验证清单，并核对包长度和 SHA-256。
+2. 将更新签名公钥 `trust.pub` 登记到 `catalog/trust/trust.json` 的 `update_keys`，在离线环境用 `nxpanel-trust` 签发。把根公钥设为 GitHub 仓库变量 `NXPANEL_ROOT_PUBLIC_KEY`，把更新私钥设为受保护的 `release-signing` 环境机密 `NXPANEL_UPDATE_SIGNING_KEYS`。将环境限制到 `main` 并要求审核；根私钥不进入 GitHub。
+3. 按 [Release 流程](../../README.md#release-流程)发起发布。正式版使用 `vX.Y.Z`；预发布版使用 `vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`，不会覆盖稳定镜像标签。API 和更新器各自验证根签授权及更新包签名，并核对包长度和 SHA-256。
 
-轮换密钥时，两个变量都可填写逗号分隔的 `key_id:base64` 项。先在基线内置后继公钥，再过渡双签。更新器本身不通过面板升级；旧基线未预置后继公钥时，退役旧密钥后需手动安装带新公钥的基线。
+轮换更新密钥时，先在授权中加入新公钥，再切换签发，最后移除旧公钥。更新器本身不通过面板升级；更换根公钥时需重新安装包含新根公钥的整包或镜像。
 
 ## 本地 Nginx 联调
 
