@@ -7,9 +7,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+type exitedProcFile struct{}
+
+func (exitedProcFile) Read([]byte) (int, error) {
+	return 0, &os.PathError{Op: "read", Path: "/proc/147/stat", Err: syscall.ESRCH}
+}
+
+func TestReloadBarrierIgnoresWorkerExitingBetweenOpenAndRead(t *testing.T) {
+	if _, err := readProcText(exitedProcFile{}); !os.IsNotExist(err) {
+		t.Fatalf("expected worker to be treated as gone, got %v", err)
+	}
+}
 
 func fakeProcess(t *testing.T, root, exe, pid, start, cmd, children string) {
 	t.Helper()

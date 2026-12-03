@@ -102,8 +102,8 @@ func TestModuleConfirmationAndArtifactDigest(t *testing.T) {
 		t.Fatal("confirmation reused across configuration changes")
 	}
 	body := []byte("verified bytes")
-	asset := nginxmodule.Asset{Size: int64(len(body)), SHA256: sha256Text(body)}
-	if !moduleAssetMatches(body, asset) || moduleAssetMatches([]byte("modified bytes"), asset) || moduleAssetMatches(append(body, '\n'), asset) {
+	asset := nginxmodule.SourceAsset{Size: int64(len(body)), SHA256: sha256Text(body)}
+	if !asset.Matches(body) || asset.Matches([]byte("modified bytes")) || asset.Matches(append(body, '\n')) {
 		t.Fatal("incorrect artifact size or digest check")
 	}
 }

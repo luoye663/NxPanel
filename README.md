@@ -270,7 +270,7 @@ curl -fsSL https://raw.githubusercontent.com/luoye663/nxpanel/main/uninstall.sh 
 
 首次启用、通道选择和失败恢复见[面板在线更新指南](docs/function/web-update.md)。
 
-使用国家／地区访问限制时，请先在 [Nginx 模块管理](docs/function/nginx-modules.md) 安装 GeoIP2。生产镜像不预装模块；宿主机和 Docker 都从签名目录匹配构建，由 Agent 验证并执行独立模块仓库提供的安装脚本。删除容器不会保留在线安装的模块。迁移已有规则请查看 [GeoIP2 升级与回滚](docs/access-policy.md#geoip2-升级与回滚)。
+使用国家／地区访问限制时，请先在 [Nginx 模块管理](docs/function/nginx-modules.md) 安装 GeoIP2。Agent 从独立模块仓库获取签名源码，在宿主机或 NxPanel 容器内隔离编译，并检查、加载动态模块。生产镜像不预装 GeoIP2；删除容器不会保留在线安装的模块。
 
 > 如果系统中已有 Nginx/OpenResty，那么在安装完 NxPanel 后，需要到 Nginx 管理页面，依次点击 检测 Nginx、安装 Include 入口 这2个按钮。
 

@@ -121,7 +121,7 @@ export interface NginxModuleJob {
   action: 'install' | 'uninstall'
   state: 'pending' | 'success' | 'failed' | 'needs_attention'
   message?: string
-  script_detail?: string
+  build_detail?: string
 }
 
 export function getNginxModules(refresh = false): Promise<{

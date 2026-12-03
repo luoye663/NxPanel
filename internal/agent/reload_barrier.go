@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -22,11 +24,22 @@ type nginxGeneration struct {
 func procText(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return "", os.ErrNotExist
+		}
 		return "", err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 16385))
+	return readProcText(f)
+}
+
+func readProcText(reader io.Reader) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(reader, 16385))
 	if err != nil {
+		// worker 可以在 open 后、read 前退出；procfs 此时返回 ESRCH 而非 ENOENT。
+		if errors.Is(err, syscall.ESRCH) {
+			return "", os.ErrNotExist
+		}
 		return "", err
 	}
 	if len(b) > 16384 {

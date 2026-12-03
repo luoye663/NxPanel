@@ -64,7 +64,7 @@ export function NginxModulesTab() {
     if (!confirmation) return
     confirmDanger({
       title: `卸载 ${module.name}`, confirmLabel: '卸载',
-      message: `将以 root 执行 ${module.name} 的已签名卸载脚本。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
+      message: `将移除 ${module.name} 的受管加载项。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
       onConfirm: async () => { await change.mutateAsync({ id: module.id, confirmation }) },
     })
   }
@@ -84,10 +84,10 @@ export function NginxModulesTab() {
       {list.data?.busy && !pending ? <Alert>模块操作或 Nginx 配置检查正在进行。</Alert> : null}
       {list.data?.feed_state === 'online' && !list.data.busy && list.data.modules.length === 0 ? <Text size="sm" c="dimmed">当前目录没有可展示的模块。</Text> : null}
       {job.isError ? <><ErrorAlert error={job.error} title="查询模块任务失败" /><Group><Button size="xs" variant="default" onClick={() => void job.refetch()}>重新查询任务</Button></Group></> : null}
-      {pending ? <Alert title={`正在${operation}${moduleName ? ` ${moduleName}` : '模块'}`}>正在检查依赖、验证配置或等待 Nginx 新 worker 接管。可以离开此页，返回后继续查看。</Alert> : null}
+      {pending ? <Alert title={`正在${operation}${moduleName ? ` ${moduleName}` : '模块'}`}>{current?.action === 'uninstall' ? '正在检查配置或等待 Nginx 新 worker 接管。' : '正在获取源码、本机编译或验证 Nginx 加载。'}可以离开此页，返回后继续查看。</Alert> : null}
       {!pending && (current?.state === 'failed' || current?.state === 'needs_attention') ?
         <Alert color={current.state === 'needs_attention' ? 'yellow' : 'red'} title={`${moduleName || '模块'}：${current.state === 'needs_attention' ? '结果需人工检查' : `${operation}未完成`}`}>{current.message}</Alert> : null}
-      {!pending && current?.state !== 'success' && current?.script_detail ? <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>{current.script_detail}</Text> : null}
+      {!pending && current?.state !== 'success' && current?.build_detail ? <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>{current.build_detail}</Text> : null}
       {list.data?.modules.map((module) => (
         <SectionCard key={module.id} title={module.name}>
           <Stack gap="sm">
@@ -147,7 +147,7 @@ function ModuleInstallDialog({ module, busy, submitting, error, onClose, onInsta
         {preflight.isError ? <><ErrorAlert error={preflight.error} title="模块预检失败" /><Button variant="default" onClick={() => void preflight.refetch()}>重新检查</Button></> : null}
         {preflight.data?.reason ? <><Alert color="yellow" title="此版本不可安装">{preflight.data.reason}</Alert><Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button></> : null}
         {confirmation ? <Alert color="orange" title={`确认安装 ${preflight.data?.version}（${tag}）`}>
-          将在 {preflight.data?.runtime || '当前 Nginx 实例'} 上以 root 执行已签名脚本。脚本可安装依赖、修改配置并重载 Nginx。
+          Agent 将在当前运行环境中隔离编译已验签的源码，通过配置检查后加载到 {preflight.data?.runtime || '当前 Nginx 实例'}。安装不会自动补齐系统依赖。
         </Alert> : null}
         {error ? <ErrorAlert error={error} title="无法开始安装" /> : null}
         <Group justify="flex-end">

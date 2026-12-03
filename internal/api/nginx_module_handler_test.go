@@ -23,7 +23,7 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started := make(chan nginxmodule.InstallRequest, 1)
+	started := make(chan nginxmodule.AgentAction, 1)
 	allowCompletion := make(chan struct{}, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /internal/v1/nginx/modules", func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +42,7 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true,"data":{"tag":"v1.0.0","version":"v1.0.0","confirmation":"` + strings.Repeat("a", 64) + `"}}`))
 	})
 	mux.HandleFunc("POST /internal/v1/nginx/modules/install", func(w http.ResponseWriter, r *http.Request) {
-		var request nginxmodule.InstallRequest
+		var request nginxmodule.AgentAction
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 			return

@@ -8,392 +8,187 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
+	"time"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
+	"github.com/luoye663/nxpanel/internal/trust"
 	"github.com/luoye663/nxpanel/internal/update"
 )
 
-type moduleDefinition struct {
-	nginxmodule.Module
-	Version string `json:"version"`
-}
-
-type releaseCandidate struct {
-	Modules []nginxmodule.Module `json:"modules"`
-	Assets  []nginxmodule.Asset  `json:"assets"`
-}
-
 func main() {
-	input := flag.String("input", "module-builds", "input directory (modules.json file for -sign-index)")
-	output := flag.String("output", "module-release", "output directory")
+	input := flag.String("input", "", "path to modules.json, directory of signed index, or source metadata JSON")
+	output := flag.String("output", "", "output directory")
+	archive := flag.String("archive", "", "tar.gz containing build.sh and all build inputs")
 	sequence := flag.Uint64("sequence", 0, "strictly increasing index sequence")
-	baseIndex := flag.String("base-index-dir", "", "directory containing the current main index for signing or verification")
-	metadata := flag.String("metadata", "", "path to module-definitions.json")
-	prepare := flag.Bool("prepare", false, "package one module's existing build artifacts as an unsigned release candidate")
-	check := flag.Bool("check-candidate", false, "validate a candidate and its files without signing")
-	candidate := flag.Bool("candidate", false, "sign a verified release candidate (read it for -test-fixture)")
-	index := flag.Bool("sign-index", false, "sign an index JSON array")
-	checkIndex := flag.Bool("check-index", false, "verify an index directory using only public keys")
-	fixture := flag.Bool("test-fixture", false, "generate a local index, GitHub-style releases, and ephemeral public trust key")
+	baseIndex := flag.String("base-index-dir", "", "previous signed index directory")
+	indexDir := flag.String("index-dir", nginxmodule.IndexPath, "directory with the authoritative signed modules.json")
 	flag.Parse()
-	if *index || *checkIndex || *baseIndex != "" {
-		if *prepare || *check || *candidate || *fixture || *metadata != "" {
-			log.Fatal("index operations cannot be combined with candidate or fixture options")
-		}
-		switch {
-		case *index && !*checkIndex && (*sequence != 0) != (*baseIndex != ""):
-			must(signIndex(*input, *output, *baseIndex, *sequence))
-		case *checkIndex && !*index && *sequence == 0:
-			must(verifyIndex(*input, *baseIndex))
-		default:
-			log.Fatal("choose -sign-index with either -sequence or -base-index-dir, or -check-index with optional -base-index-dir")
-		}
-		return
+	if flag.NArg() != 1 || *input == "" {
+		log.Fatal("use -input PATH [options] sign-index|check-index|sign-release|fixture")
 	}
-	switch {
-	case *prepare && !*check && !*candidate && !*fixture && *metadata != "" && *sequence == 0:
-		definitions, err := loadDefinitions(*metadata)
-		must(err)
-		if len(definitions) != 1 {
-			log.Fatal("a candidate must package exactly one module definition")
-		}
-		manifest, files, err := assembleManifest(*input, definitions[0])
-		if err == nil {
-			err = addJSON(files, "candidate.json", releaseCandidate{Modules: []nginxmodule.Module{manifest.Module}, Assets: manifest.Assets})
-		}
-		must(err)
-		must(writeFiles(*output, files))
-	case *check && !*prepare && !*candidate && !*fixture && *metadata == "" && *sequence == 0:
-		_, _, err := readCandidate(*input)
-		must(err)
-	case *candidate && !*prepare && !*check && !*fixture && *metadata == "" && *sequence == 0:
-		must(signRelease(*input, *output))
-	case *fixture && !*prepare && !*check && (*candidate == (*metadata == "")) && *sequence != 0:
-		must(writeTestFixture(*input, *output, *metadata, *sequence))
+	var err error
+	switch flag.Arg(0) {
+	case "sign-index":
+		err = signIndex(*input, *output, *baseIndex, *sequence)
+	case "check-index":
+		err = verifyIndex(*input, *baseIndex)
+	case "sign-release", "fixture":
+		err = publishRelease(*input, *archive, *indexDir, *output, flag.Arg(0) == "fixture")
 	default:
-		log.Fatal("choose -prepare, -check-candidate, -candidate, -sign-index, -check-index, or -test-fixture (with -metadata or -candidate)")
+		log.Fatal("unknown module catalog command")
 	}
-}
-
-func must(err error) {
 	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func loadDefinitions(path string) ([]moduleDefinition, error) {
-	var definitions []moduleDefinition
-	if err := readJSON(path, nginxmodule.MaxEnvelope, &definitions); err != nil {
+func signedIndex(raw []byte, sequence uint64, keys map[string]ed25519.PrivateKey, roots, updateKeys map[string]ed25519.PublicKey, test bool) (map[string][]byte, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	signed := nginxmodule.IndexSignature{Sequence: sequence, IssuedAt: now, ExpiresAt: now.Add(nginxmodule.IndexLifetime)}
+	signed.Signatures = nginxmodule.Sign(signed.Payload(raw), keys, nginxmodule.IndexPurpose, test)
+	signature, err := json.Marshal(signed)
+	if err != nil {
 		return nil, err
 	}
-	if len(definitions) == 0 || len(definitions) > nginxmodule.MaxModules {
-		return nil, fmt.Errorf("invalid module definition count")
-	}
-	return definitions, nil
-}
-
-func signingKeys(trust map[string]ed25519.PublicKey, env string) (map[string]ed25519.PrivateKey, error) {
-	keys := make(map[string]ed25519.PrivateKey)
-	for _, entry := range strings.Split(os.Getenv(env), ",") {
-		id, encoded, ok := strings.Cut(entry, ":")
-		seed, err := base64.StdEncoding.DecodeString(encoded)
-		if !ok || err != nil || len(seed) != ed25519.SeedSize || keys[id] != nil {
-			return nil, fmt.Errorf("invalid signing secret in %s", env)
-		}
-		key := ed25519.NewKeyFromSeed(seed)
-		if !key.Public().(ed25519.PublicKey).Equal(trust[id]) {
-			return nil, fmt.Errorf("signing secret does not match configured trust keys")
-		}
-		keys[id] = key
-	}
-	return keys, nil
-}
-
-func signedIndex(raw []byte, sequence uint64, keys map[string]ed25519.PrivateKey, trust, updateKeys map[string]ed25519.PublicKey, test bool) (map[string][]byte, error) {
-	signature := nginxmodule.IndexSignature{Sequence: sequence, Signatures: nginxmodule.Sign(nginxmodule.IndexPayload(raw, sequence), keys, nginxmodule.IndexPurpose, test)}
-	files := map[string][]byte{nginxmodule.IndexName: raw}
-	if err := addJSON(files, nginxmodule.IndexSigName, signature); err != nil {
+	if _, _, err := nginxmodule.VerifyIndex(raw, signature, roots, updateKeys, nginxmodule.Floor{}, test); err != nil {
 		return nil, err
 	}
-	_, _, err := nginxmodule.VerifyIndex(raw, files[nginxmodule.IndexSigName], trust, updateKeys, nginxmodule.Floor{}, test)
-	return files, err
+	return map[string][]byte{nginxmodule.IndexName: raw, nginxmodule.IndexSigName: signature}, nil
 }
 
-func signRelease(input, output string) error {
-	manifest, files, err := readCandidate(input)
+func readSource(input, archive string) (nginxmodule.SourceManifest, []byte, error) {
+	var manifest nginxmodule.SourceManifest
+	metadata, err := readBuildFile(input, nginxmodule.MaxEnvelope)
 	if err != nil {
-		return err
-	}
-	entry := indexEntry(manifest, os.Getenv("NXPANEL_MODULE_RELEASE_TRUST_KEYS"))
-	trust, err := entry.PublicKeys()
-	if err != nil {
-		return err
-	}
-	keys, err := signingKeys(trust, "NXPANEL_MODULE_RELEASE_SIGNING_KEYS")
-	if err != nil {
-		return err
-	}
-	if err := addManifest(files, manifest, entry, keys, false); err != nil {
-		return err
-	}
-	inputDir, err := filepath.Abs(input)
-	if err != nil {
-		return err
-	}
-	outputDir, err := filepath.Abs(output)
-	if err != nil {
-		return err
-	}
-	if inputDir == outputDir {
-		files = map[string][]byte{nginxmodule.ManifestName: files[nginxmodule.ManifestName], nginxmodule.ManifestSig: files[nginxmodule.ManifestSig]}
-	}
-	return writeFiles(output, files)
-}
-
-func indexEntry(manifest nginxmodule.Manifest, keys string) nginxmodule.IndexEntry {
-	module := manifest.Module
-	return nginxmodule.IndexEntry{ID: module.ID, Name: module.Name, Description: module.Description, Symbol: module.Symbol, Repository: module.Release.Repository, Keys: keys}
-}
-
-func addManifest(files map[string][]byte, manifest nginxmodule.Manifest, entry nginxmodule.IndexEntry, keys map[string]ed25519.PrivateKey, test bool) error {
-	if err := addJSON(files, nginxmodule.ManifestName, manifest); err != nil {
-		return err
-	}
-	raw := files[nginxmodule.ManifestName]
-	if err := addJSON(files, nginxmodule.ManifestSig, nginxmodule.Sign(raw, keys, nginxmodule.ReleasePurpose, test)); err != nil {
-		return err
-	}
-	_, err := nginxmodule.VerifyManifest(raw, files[nginxmodule.ManifestSig], entry, manifest.Module.Release.Tag, test)
-	return err
-}
-
-func assembleManifest(input string, definition moduleDefinition) (nginxmodule.Manifest, map[string][]byte, error) {
-	manifest := nginxmodule.Manifest{Protocol: nginxmodule.Protocol, Module: definition.Module}
-	module := &manifest.Module
-	if !nginxmodule.ValidID(module.ID) || !nginxmodule.ValidSymbol(module.Symbol) {
-		return manifest, nil, fmt.Errorf("invalid module ID or symbol")
-	}
-	files := make(map[string][]byte)
-	dir := filepath.Join(input, module.ID)
-	for _, action := range []struct {
-		name string
-		spec *nginxmodule.Script
-	}{{"install", &module.Install}, {"uninstall", &module.Uninstall}} {
-		body, err := readBuildFile(filepath.Join(dir, action.name+".sh"), nginxmodule.MaxScript)
-		if err != nil {
-			return manifest, nil, err
-		}
-		if len(body) == 0 || bytes.ContainsRune(body, 0) {
-			return manifest, nil, fmt.Errorf("invalid module shell script")
-		}
-		digest := fmt.Sprintf("%x", sha256.Sum256(body))
-		name := nginxmodule.ScriptName(module.ID, action.name, digest)
-		files[name] = body
-		*action.spec = nginxmodule.Script{Name: name, Size: int64(len(body)), SHA256: digest}
-	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*", "target.json"))
-	if err != nil || len(paths) == 0 || len(paths) > 128 {
-		return manifest, nil, fmt.Errorf("invalid number of build targets for %s", module.ID)
-	}
-	for _, path := range paths {
-		var target nginxmodule.Target
-		if err := readJSON(path, 1024, &target); err != nil {
-			return manifest, nil, err
-		}
-		body, err := readBuildFile(filepath.Join(filepath.Dir(path), module.Symbol+".so"), nginxmodule.MaxAsset)
-		if err != nil {
-			return manifest, nil, err
-		}
-		digest := fmt.Sprintf("%x", sha256.Sum256(body))
-		name := nginxmodule.AssetName(module.ID, digest)
-		files[name] = body
-		manifest.Assets = append(manifest.Assets, nginxmodule.Asset{Module: module.ID, Version: definition.Version, Target: target, Name: name, SHA256: digest, Size: int64(len(body))})
-	}
-	return manifest, files, manifest.Validate()
-}
-
-func readCandidate(input string) (nginxmodule.Manifest, map[string][]byte, error) {
-	var candidate releaseCandidate
-	if err := readJSON(filepath.Join(input, "candidate.json"), nginxmodule.MaxEnvelope, &candidate); err != nil {
-		return nginxmodule.Manifest{}, nil, err
-	}
-	if len(candidate.Modules) != 1 {
-		return nginxmodule.Manifest{}, nil, fmt.Errorf("a release candidate must contain exactly one module")
-	}
-	manifest := nginxmodule.Manifest{Protocol: nginxmodule.Protocol, Module: candidate.Modules[0], Assets: candidate.Assets}
-	if err := manifest.Validate(); err != nil {
 		return manifest, nil, err
 	}
-	files := make(map[string][]byte)
-	load := func(name string, size int64, digest string) error {
-		body, err := readBuildFile(filepath.Join(input, name), size)
-		if err != nil {
-			return err
-		}
-		if int64(len(body)) != size || fmt.Sprintf("%x", sha256.Sum256(body)) != digest {
-			return fmt.Errorf("candidate asset hash mismatch: %s", name)
-		}
-		files[name] = body
-		return nil
+	if err := update.Decode(bytes.NewReader(metadata), &manifest); err != nil {
+		return manifest, nil, err
 	}
-	for _, script := range []nginxmodule.Script{manifest.Module.Install, manifest.Module.Uninstall} {
-		if err := load(script.Name, script.Size, script.SHA256); err != nil {
-			return manifest, nil, err
-		}
-		if bytes.ContainsRune(files[script.Name], 0) {
-			return manifest, nil, fmt.Errorf("invalid module shell script")
-		}
+	data, err := readBuildFile(archive, nginxmodule.MaxSource)
+	if err != nil {
+		return manifest, nil, err
 	}
-	for _, asset := range manifest.Assets {
-		if err := load(asset.Name, asset.Size, asset.SHA256); err != nil {
-			return manifest, nil, err
-		}
-	}
-	return manifest, files, nil
+	manifest.Source = nginxmodule.SourceAsset{SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Size: int64(len(data))}
+	return manifest, data, manifest.Validate()
 }
 
-func writeTestFixture(input, output, metadata string, sequence uint64) error {
-	rootPublic, rootPrivate, err := ed25519.GenerateKey(nil)
+func publishRelease(input, archive, indexDir, output string, test bool) error {
+	manifest, archiveData, err := readSource(input, archive)
 	if err != nil {
 		return err
 	}
-	if err := os.Mkdir(output, 0700); err != nil {
-		return err
-	}
-	feed := filepath.Join(output, "feed")
-	var entries []nginxmodule.IndexEntry
-	add := func(manifest nginxmodule.Manifest, files map[string][]byte, includeHistory bool) error {
-		public, private, err := ed25519.GenerateKey(nil)
+	var entry nginxmodule.IndexEntry
+	var id string
+	var key ed25519.PrivateKey
+	if test {
+		var public ed25519.PublicKey
+		public, key, err = ed25519.GenerateKey(nil)
 		if err != nil {
 			return err
 		}
-		const id = "module-release-fixture"
-		entry := indexEntry(manifest, id+":"+base64.StdEncoding.EncodeToString(public))
-		entries = append(entries, entry)
-		root := filepath.Join(feed, "repos", entry.Repository, "releases")
-		metadata := make(map[string][]byte)
-		writeRelease := func(value nginxmodule.Manifest) (map[string]any, error) {
-			tag := value.Module.Release.Tag
-			if err := addManifest(files, value, entry, map[string]ed25519.PrivateKey{id: private}, true); err != nil {
-				return nil, err
-			}
-			if err := writeFiles(filepath.Join(root, "download", tag), files); err != nil {
-				return nil, err
-			}
-			info := map[string]any{"tag_name": tag, "draft": false, "prerelease": false, "published_at": "2020-01-01T00:00:00Z"}
-			return info, addJSON(metadata, "tags/"+tag+".json", info)
-		}
-		latest, err := writeRelease(manifest)
-		if err != nil {
-			return err
-		}
-		releases := []any{latest}
-		if includeHistory && manifest.Module.Release.Tag != "v0.0.0" {
-			historical := manifest
-			historical.Module.Release.Tag = "v0.0.0"
-			historical.Assets = append([]nginxmodule.Asset(nil), manifest.Assets...)
-			for index := range historical.Assets {
-				historical.Assets[index].Version = historical.Module.Release.Tag
-			}
-			previous, err := writeRelease(historical)
-			if err != nil {
-				return err
-			}
-			releases = append(releases, previous)
-		}
-		if err := addJSON(metadata, "latest.json", latest); err != nil {
-			return err
-		}
-		if err := addJSON(metadata, "pages/1.json", releases); err != nil {
-			return err
-		}
-		return writeFiles(root, metadata)
-	}
-	if metadata == "" {
-		manifest, files, err := readCandidate(input)
-		if err != nil {
-			return err
-		}
-		if err := add(manifest, files, false); err != nil {
-			return err
-		}
+		id = "fixture-release"
+		entry = nginxmodule.IndexEntry{ID: manifest.ID, Symbol: manifest.Symbol, Name: manifest.ID, Description: "Local build fixture",
+			Repository: manifest.Release.Repository, Keys: publicText(id, public)}
 	} else {
-		definitions, err := loadDefinitions(metadata)
+		roots, updateKeys, err := indexTrust()
 		if err != nil {
 			return err
 		}
-		for _, definition := range definitions {
-			definition.Release = nginxmodule.Release{Repository: "fixture/" + definition.ID, Tag: definition.Version}
-			manifest, files, err := assembleManifest(input, definition)
-			if err != nil {
-				return err
-			}
-			if err := add(manifest, files, true); err != nil {
-				return err
+		entries, floor, err := readIndex(indexDir, roots, updateKeys)
+		if err != nil {
+			return fmt.Errorf("no verified module index: %w", err)
+		}
+		if !time.Now().Before(floor.ExpiresAt) {
+			return fmt.Errorf("the module index has expired")
+		}
+		for _, candidate := range entries {
+			if candidate.ID == manifest.ID {
+				entry = candidate
+				break
 			}
 		}
+		id, key, err = trust.AuthorizedPrivate(os.Getenv("NXPANEL_MODULE_RELEASE_SIGNING_KEYS"), entry.Keys)
+		if err != nil {
+			return err
+		}
 	}
-	raw, err := json.MarshalIndent(entries, "", "  ")
+	raw, err := json.Marshal(manifest)
 	if err != nil {
 		return err
 	}
-	const id = "module-index-fixture"
-	files, err := signedIndex(raw, sequence, map[string]ed25519.PrivateKey{id: rootPrivate}, map[string]ed25519.PublicKey{id: rootPublic}, nil, true)
+	signature, err := json.Marshal(nginxmodule.Sign(raw, map[string]ed25519.PrivateKey{id: key}, nginxmodule.SourcePurpose, test))
 	if err != nil {
 		return err
 	}
-	if err := writeFiles(feed, files); err != nil {
+	if _, err := nginxmodule.VerifySource(raw, signature, entry, manifest.Release.Tag, test); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(output, "trust.pub"), []byte(id+":"+base64.StdEncoding.EncodeToString(rootPublic)+"\n"), 0644)
+	files := map[string][]byte{nginxmodule.ManifestName: raw, nginxmodule.ManifestSig: signature, manifest.Source.Name(manifest.ID): archiveData}
+	if !test {
+		return writeFiles(output, files)
+	}
+	return writeFixture(output, entry, manifest, files)
 }
 
-func addJSON(files map[string][]byte, name string, value any) error {
-	body, err := json.Marshal(value)
-	if err == nil {
-		files[name] = append(body, '\n')
+func writeFixture(output string, entry nginxmodule.IndexEntry, manifest nginxmodule.SourceManifest, files map[string][]byte) error {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
 	}
-	return err
+	const keyID = "fixture-root"
+	index, err := json.Marshal([]nginxmodule.IndexEntry{entry})
+	if err != nil {
+		return err
+	}
+	feed, err := signedIndex(index, uint64(time.Now().Unix()), map[string]ed25519.PrivateKey{keyID: private}, map[string]ed25519.PublicKey{keyID: public}, nil, true)
+	if err != nil {
+		return err
+	}
+	tag := manifest.Release.Tag
+	repoDir := filepath.Join("repos", entry.Repository)
+	published := map[string]any{"tag_name": tag, "draft": false, "prerelease": false, "published_at": time.Now().UTC()}
+	feed[filepath.Join(repoDir, "releases", "pages", "1.json")], _ = json.Marshal([]any{published})
+	feed[filepath.Join(repoDir, "releases", "latest.json")], _ = json.Marshal(published)
+	feed[filepath.Join(repoDir, "releases", "tags", tag+".json")], _ = json.Marshal(published)
+	feed[filepath.Join(repoDir, "commits", tag+".json")], _ = json.Marshal(map[string]string{"sha": manifest.Commit})
+	for name, data := range files {
+		feed[filepath.Join(repoDir, "releases", "download", tag, name)] = data
+	}
+	if err := writeFiles(filepath.Join(output, "feed"), feed); err != nil {
+		return err
+	}
+	return writeFiles(output, map[string][]byte{"trust.pub": []byte(publicText(keyID, public) + "\n")})
+}
+
+func publicText(id string, key ed25519.PublicKey) string {
+	return id + ":" + base64.StdEncoding.EncodeToString(key)
+}
+
+func readBuildFile(path string, limit int64) ([]byte, error) {
+	if info, err := os.Lstat(path); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, fmt.Errorf("invalid input file: %s", path)
+	}
+	return trust.ReadFile(path, limit)
 }
 
 func writeFiles(output string, files map[string][]byte) error {
-	if err := os.MkdirAll(output, 0755); err != nil {
-		return err
+	if output == "" {
+		return fmt.Errorf("-output is required")
 	}
-	for name, body := range files {
+	for name, data := range files {
 		path := filepath.Join(output, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, body, 0644); err != nil {
+		if err := os.WriteFile(path, data, 0644); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func readJSON(path string, limit int64, target any) error {
-	body, err := readBuildFile(path, limit)
-	if err != nil {
-		return err
-	}
-	return update.Decode(bytes.NewReader(body), target)
-}
-
-func readBuildFile(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err == nil && int64(len(data)) > limit {
-		err = fmt.Errorf("file exceeds size limit: %s", path)
-	}
-	return data, err
 }

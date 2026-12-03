@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
@@ -19,7 +20,9 @@ import (
 type moduleOffer struct {
 	status       nginxmodule.Status
 	module       nginxmodule.Module
-	asset        nginxmodule.Asset
+	manifest     nginxmodule.SourceManifest
+	recipe       nginxmodule.Recipe
+	credential   *syscall.Credential
 	managed      managedModule
 	path         string
 	identity     string
@@ -63,7 +66,7 @@ func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
 	}
 	instance, version, managed, runtimeErr := s.moduleSnapshot(ctx)
 	listing.Busy = runtimeErr == errModuleBusy
-	recoveryErr := s.moduleSource.checkScriptJournal()
+	recoveryErr := s.moduleSource.checkActivationJournal()
 	modules := make([]nginxmodule.Module, 0, len(feed.entries))
 	if local {
 		modules = []nginxmodule.Module{nginxmodule.GeoIP2Module()}
@@ -127,8 +130,8 @@ func (s *Server) handleNginxModuleUninstall(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request, uninstall bool) {
-	var request nginxmodule.InstallRequest
-	if update.Decode(http.MaxBytesReader(w, r.Body, 1024), &request) != nil || !request.Valid(uninstall) {
+	var request nginxmodule.AgentAction
+	if update.Decode(http.MaxBytesReader(w, r.Body, 1024), &request) != nil || !request.Valid(uninstall) || validateOperationID(request.OperationID) != nil {
 		writeAgentError(w, http.StatusBadRequest, "无效的模块操作确认")
 		return
 	}
@@ -139,7 +142,7 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 	defer s.moduleMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), nginxmodule.ActionTimeout)
 	defer cancel()
-	if err := s.moduleSource.checkScriptJournal(); err != nil {
+	if err := s.moduleSource.checkActivationJournal(); err != nil {
 		writeAgentOK(w, nginxmodule.Result{State: "needs_attention", Message: err.Error()})
 		return
 	}
@@ -154,6 +157,7 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 		}
 		offer = s.describeModule(ctx, instance, version, module, managed[request.ID], true, false, runtimeErr)
 		ticket = offer.status.UninstallConfirmation
+		offer.confirmation = ticket
 	} else {
 		offer, verifyErr = s.prepareModuleInstall(ctx, request.ID, request.Tag, true)
 		ticket = offer.confirmation
@@ -168,7 +172,7 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 		writeAgentOK(w, nginxmodule.Result{State: "failed", Message: message})
 		return
 	}
-	result := s.runModuleAction(ctx, offer, uninstall)
+	result := s.runModuleAction(ctx, request.OperationID, offer, uninstall)
 	if result.State != "success" {
 		slog.Warn("Nginx 模块操作未完成", "module", request.ID, "uninstall", uninstall, "state", result.State, "reason", result.Message)
 	}
@@ -211,13 +215,13 @@ func (s *Server) describeModule(ctx context.Context, instance moduleRuntime, ver
 		status.State, status.Reason = "drifted", "Nginx 二进制已变化，请核对模块兼容性和主配置"
 		return offer
 	}
-	target, targetErr := moduleTarget(instance, version)
+	_, targetErr := moduleTarget(instance, version)
 	if checkUninstall && targetErr == nil && !static && managed.path != "" && len(paths) == 1 && paths[managed.path] && instance.moduleRefs[managed.path] == 1 {
 		if err := s.moduleActionReadiness(ctx, instance, len(workers) != 0, module.ID, managed.path); err != nil {
 			status.Reason = err.Error()
-		} else if err := s.uninstallOffer(ctx, &offer, target); err == nil {
+		} else if err := s.uninstallOffer(ctx, &offer); err == nil {
 			status.UninstallConfirmation = moduleConfirmation(instance, offer.identity)
-			status.Version = offer.asset.Version
+			status.Version = offer.receipt.Tag
 		} else {
 			status.Reason = err.Error()
 		}

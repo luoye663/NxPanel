@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func keypair(t *testing.T) (map[string]ed25519.PublicKey, map[string]ed25519.PrivateKey, string) {
@@ -31,8 +32,14 @@ func TestIndexTrustAndRollback(t *testing.T) {
 	_, _, moduleKey := keypair(t)
 	updateKeys, _, updateKey := keypair(t)
 	entry := IndexEntry{ID: GeoIP2, Name: "GeoIP2", Description: "Country lookup", Repository: "org/geoip2", Symbol: Symbol, Keys: moduleKey}
+	now := time.Now().UTC().Truncate(time.Second)
+	sign := func(raw []byte, sequence uint64, test bool) IndexSignature {
+		signed := IndexSignature{Sequence: sequence, IssuedAt: now, ExpiresAt: now.Add(IndexLifetime)}
+		signed.Signatures = Sign(signed.Payload(raw), signers, IndexPurpose, test)
+		return signed
+	}
 	verify := func(raw []byte, sequence uint64, floor Floor, test bool) ([]IndexEntry, Floor, error) {
-		signed := IndexSignature{Sequence: sequence, Signatures: Sign(IndexPayload(raw, sequence), signers, IndexPurpose, test)}
+		signed := sign(raw, sequence, test)
 		return VerifyIndex(raw, jsonBytes(t, signed), roots, updateKeys, floor, false)
 	}
 	raw := jsonBytes(t, []IndexEntry{entry})
@@ -60,10 +67,15 @@ func TestIndexTrustAndRollback(t *testing.T) {
 			}
 		})
 	}
-	signed := IndexSignature{Sequence: 12, Signatures: Sign(IndexPayload(raw, 12), signers, IndexPurpose, false)}
+	signed := sign(raw, 12, false)
 	signed.Sequence++
 	if _, _, err := VerifyIndex(raw, jsonBytes(t, signed), roots, updateKeys, floor, false); err == nil {
 		t.Fatal("signature did not bind the index sequence")
+	}
+	signed = sign(raw, 12, false)
+	signed.ExpiresAt = signed.ExpiresAt.Add(-time.Second)
+	if _, _, err := VerifyIndex(raw, jsonBytes(t, signed), roots, updateKeys, floor, false); err == nil {
+		t.Fatal("signature did not bind the expiration")
 	}
 	_, _, otherKey := keypair(t)
 	other := IndexEntry{ID: "other", Name: "Other", Description: "Other module", Repository: "org/other", Symbol: "ngx_http_other_module", Keys: otherKey}
@@ -87,36 +99,35 @@ func TestReleaseTrustAndCompatibility(t *testing.T) {
 	_, signers, publicKey := keypair(t)
 	_, foreign, foreignKey := keypair(t)
 	entry := IndexEntry{ID: GeoIP2, Name: "GeoIP2", Description: "Country lookup", Repository: "org/geoip2", Symbol: Symbol, Keys: publicKey}
-	module := entry.DisplayModule()
-	module.Release.Tag = "v2.0.0"
+	release := Release{Repository: entry.Repository, Tag: "v2.0.0"}
 	digest := strings.Repeat("a", 64)
-	module.Install = Script{Name: ScriptName(GeoIP2, "install", digest), Size: 12, SHA256: digest}
-	module.Uninstall = Script{Name: ScriptName(GeoIP2, "uninstall", digest), Size: 12, SHA256: digest}
 	target := Target{OS: "debian:12", Arch: "amd64", Runtime: "nginx", RuntimeVersion: "1.28.0", BinarySHA256: strings.Repeat("b", 64)}
-	asset := Asset{Module: GeoIP2, Version: "v2.0.0", Target: target, Name: AssetName(GeoIP2, digest), Size: 1024, SHA256: digest}
-	alpine := asset
+	recipe := Recipe{Target: target, ConfigureSHA256: digest, Tools: []string{"cc", "make"}}
+	alpine := recipe
 	alpine.Target.OS = "alpine:3.21"
 	alpine.Target.BinarySHA256 = strings.Repeat("c", 64)
-	alpine.SHA256 = strings.Repeat("d", 64)
-	alpine.Name = AssetName(GeoIP2, alpine.SHA256)
-	original := Manifest{Protocol: Protocol, Module: module, Assets: []Asset{asset, alpine}}
-	verify := func(manifest Manifest, accepted IndexEntry, tag string, keys map[string]ed25519.PrivateKey, purpose string, test bool) (Manifest, error) {
+	original := SourceManifest{Protocol: SourceProtocol, ID: entry.ID, Symbol: entry.Symbol, Release: release,
+		Commit: strings.Repeat("a", 40), Source: SourceAsset{Size: 1024, SHA256: digest}, Recipes: []Recipe{recipe, alpine}}
+	verify := func(manifest SourceManifest, accepted IndexEntry, tag string, keys map[string]ed25519.PrivateKey, purpose string, test bool) (SourceManifest, error) {
 		raw := jsonBytes(t, manifest)
-		return VerifyManifest(raw, jsonBytes(t, Sign(raw, keys, purpose, test)), accepted, tag, false)
+		return VerifySource(raw, jsonBytes(t, Sign(raw, keys, purpose, test)), accepted, tag, false)
 	}
-	verified, err := verify(original, entry, module.Release.Tag, signers, ReleasePurpose, false)
+	verified, err := verify(original, entry, release.Tag, signers, SourcePurpose, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range original.Assets {
-		if matched, ok := verified.Match(expected.Target); !ok || matched != expected {
-			t.Fatalf("unexpected matching artifact for %s: %+v", expected.Target.OS, matched)
+	for _, expected := range original.Recipes {
+		if matched, ok := verified.Match(expected.Target, digest); !ok || matched.Target != expected.Target {
+			t.Fatalf("unexpected matching recipe for %s: %+v", expected.Target.OS, matched)
 		}
 	}
 	wrongAlpineBinary := alpine.Target
 	wrongAlpineBinary.BinarySHA256 = target.BinarySHA256
-	if _, ok := verified.Match(wrongAlpineBinary); ok {
+	if _, ok := verified.Match(wrongAlpineBinary, digest); ok {
 		t.Fatal("accepted the other distribution's binary fingerprint")
+	}
+	if _, ok := verified.Match(target, strings.Repeat("d", 64)); ok {
+		t.Fatal("accepted a different configure fingerprint")
 	}
 	for _, change := range []func(*Target){
 		func(target *Target) { target.Arch = "arm64" }, func(target *Target) { target.OS = "ubuntu:24.04" },
@@ -125,43 +136,41 @@ func TestReleaseTrustAndCompatibility(t *testing.T) {
 	} {
 		probe := target
 		change(&probe)
-		if _, ok := verified.Match(probe); ok {
+		if _, ok := verified.Match(probe, digest); ok {
 			t.Fatalf("accepted an incompatible build: %+v", probe)
 		}
 	}
-	for _, change := range []func(*Manifest){
-		func(value *Manifest) { value.Module.Release.Repository = "org/other" },
-		func(value *Manifest) { value.Module.Release.Tag = "v1.0.0" },
-		func(value *Manifest) { value.Module.Install = value.Module.Uninstall },
-		func(value *Manifest) { value.Assets = append(value.Assets, value.Assets[0]) },
-		func(value *Manifest) { value.Assets[0].Name = "../module.so" },
-		func(value *Manifest) { value.Assets[0].Size = MaxAsset + 1 },
+	for _, change := range []func(*SourceManifest){
+		func(value *SourceManifest) { value.Release.Repository = "org/other" },
+		func(value *SourceManifest) { value.Release.Tag = "v1.0.0" },
+		func(value *SourceManifest) { value.Commit = "main" },
+		func(value *SourceManifest) { value.Recipes = append(value.Recipes, value.Recipes[0]) },
+		func(value *SourceManifest) { value.Recipes[0].Tools = []string{"../cc", "make"} },
+		func(value *SourceManifest) { value.Source.Size = MaxSource + 1 },
 	} {
 		probe := original
-		probe.Assets = []Asset{asset}
+		probe.Recipes = []Recipe{recipe}
 		change(&probe)
-		if _, err := verify(probe, entry, module.Release.Tag, signers, ReleasePurpose, false); err == nil {
+		if _, err := verify(probe, entry, release.Tag, signers, SourcePurpose, false); err == nil {
 			t.Fatalf("accepted invalid manifest: %+v", probe)
 		}
 	}
 	for _, signatures := range []map[string]string{
-		Sign(jsonBytes(t, original), foreign, ReleasePurpose, false),
+		Sign(jsonBytes(t, original), foreign, SourcePurpose, false),
 		Sign(jsonBytes(t, original), signers, IndexPurpose, false),
-		Sign(jsonBytes(t, original), signers, ReleasePurpose, true),
+		Sign(jsonBytes(t, original), signers, SourcePurpose, true),
 	} {
-		if _, err := VerifyManifest(jsonBytes(t, original), jsonBytes(t, signatures), entry, module.Release.Tag, false); err == nil {
+		if _, err := VerifySource(jsonBytes(t, original), jsonBytes(t, signatures), entry, release.Tag, false); err == nil {
 			t.Fatal("accepted untrusted release signature")
 		}
 	}
 	history := original
-	history.Module.Release.Tag = "v1.0.0"
-	history.Assets = []Asset{asset}
-	history.Assets[0].Version = "v1.0.0"
-	if _, err := verify(history, entry, history.Module.Release.Tag, signers, ReleasePurpose, false); err != nil {
+	history.Release.Tag = "v1.0.0"
+	if _, err := verify(history, entry, history.Release.Tag, signers, SourcePurpose, false); err != nil {
 		t.Fatalf("verified new release prevents explicit historical choice: %v", err)
 	}
 	entry.Keys = foreignKey
-	if _, err := verify(history, entry, history.Module.Release.Tag, signers, ReleasePurpose, false); err == nil {
+	if _, err := verify(history, entry, history.Release.Tag, signers, SourcePurpose, false); err == nil {
 		t.Fatal("historical release still verifies after the key was removed")
 	}
 }

@@ -17,10 +17,10 @@ func TestIndexSigningAndPublicVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NXPANEL_MODULE_TRUST_KEYS", "index:"+base64.StdEncoding.EncodeToString(public))
+	t.Setenv("NXPANEL_ROOT_PUBLIC_KEY", "index:"+base64.StdEncoding.EncodeToString(public))
 	t.Setenv("NXPANEL_UPDATE_TRUST_KEYS", "")
 	signingKey := "index:" + base64.StdEncoding.EncodeToString(private.Seed())
-	t.Setenv("NXPANEL_MODULE_SIGNING_KEYS", signingKey)
+	t.Setenv("NXPANEL_ROOT_SIGNING_KEY", signingKey)
 	base, unsigned, signed, next := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	empty := map[string][]byte{nginxmodule.IndexName: []byte("[]\n")}
 	if err := writeFiles(base, empty); err != nil {
@@ -30,7 +30,7 @@ func TestIndexSigningAndPublicVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := filepath.Join(unsigned, nginxmodule.IndexName)
-	if err := signIndex(input, signed, base, 0); err != nil {
+	if err := signIndex(input, signed, "", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := signIndex(input, base, "", math.MaxUint64-1); err != nil {
@@ -42,7 +42,7 @@ func TestIndexSigningAndPublicVerification(t *testing.T) {
 	if err := signIndex(input, t.TempDir(), next, 0); err == nil || !strings.Contains(err.Error(), "cannot be incremented") {
 		t.Fatalf("expected sequence overflow rejection, got %v", err)
 	}
-	t.Setenv("NXPANEL_MODULE_SIGNING_KEYS", "")
+	t.Setenv("NXPANEL_ROOT_SIGNING_KEY", "")
 	if err := verifyIndex(next, base); err != nil {
 		t.Fatalf("public-only verification: %v", err)
 	}
@@ -54,13 +54,7 @@ func TestIndexSigningAndPublicVerification(t *testing.T) {
 	if err := verifyIndex(unsigned, ""); !os.IsNotExist(err) {
 		t.Fatalf("unsigned candidates must fail verification, got %v", err)
 	}
-	if err := verifyIndex(signed, unsigned); err != nil {
-		t.Fatalf("signed candidate should verify against an unsigned empty base: %v", err)
-	}
-	if err := os.WriteFile(input, []byte("null\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyIndex(next, unsigned); err == nil || !strings.Contains(err.Error(), "unsigned base index must be an empty JSON array") {
+	if err := verifyIndex(next, unsigned); err == nil {
 		t.Fatalf("invalid unsigned base must fail verification, got %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(next, nginxmodule.IndexName), []byte("[ ]\n"), 0644); err != nil {

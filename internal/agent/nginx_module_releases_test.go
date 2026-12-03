@@ -66,19 +66,18 @@ func TestModuleReleaseDiscoveryAndIndependentHistory(t *testing.T) {
 		return map[string]any{"tag_name": tag, "draft": false, "prerelease": preview, "published_at": "2025-01-01T00:00:00Z"}
 	}
 	publish := func(entry nginxmodule.IndexEntry, key ed25519.PrivateKey, tag string) {
-		module := entry.DisplayModule()
-		module.Release.Tag = tag
 		digest := strings.Repeat("a", 64)
-		module.Install = nginxmodule.Script{Name: nginxmodule.ScriptName(entry.ID, "install", digest), Size: 10, SHA256: digest}
-		module.Uninstall = nginxmodule.Script{Name: nginxmodule.ScriptName(entry.ID, "uninstall", digest), Size: 10, SHA256: digest}
-		manifest := nginxmodule.Manifest{Protocol: nginxmodule.Protocol, Module: module, Assets: []nginxmodule.Asset{{
-			Module: entry.ID, Version: tag, Target: nginxmodule.Target{OS: "debian:12", Arch: "amd64", Runtime: "nginx", RuntimeVersion: "1.27.5", BinarySHA256: digest},
-			Name: nginxmodule.AssetName(entry.ID, digest), SHA256: digest, Size: 10,
-		}}}
+		manifest := nginxmodule.SourceManifest{Protocol: nginxmodule.SourceProtocol, ID: entry.ID, Symbol: entry.Symbol,
+			Release: nginxmodule.Release{Repository: entry.Repository, Tag: tag}, Commit: strings.Repeat("c", 40),
+			Source: nginxmodule.SourceAsset{SHA256: digest, Size: 10}, Recipes: []nginxmodule.Recipe{{
+				Target:          nginxmodule.Target{OS: "debian:12", Arch: "amd64", Runtime: "nginx", RuntimeVersion: "1.27.5", BinarySHA256: digest},
+				ConfigureSHA256: digest, Tools: []string{"cc", "make"},
+			}}}
 		put(base(entry)+"/tags/"+tag+".json", metadata(tag, false))
+		put("/repos/"+entry.Repository+"/commits/"+tag+".json", map[string]string{"sha": manifest.Commit})
 		dir := base(entry) + "/download/" + tag + "/"
 		raw := put(dir+nginxmodule.ManifestName, manifest)
-		put(dir+nginxmodule.ManifestSig, nginxmodule.Sign(raw, map[string]ed25519.PrivateKey{"test": key}, nginxmodule.ReleasePurpose, true))
+		put(dir+nginxmodule.ManifestSig, nginxmodule.Sign(raw, map[string]ed25519.PrivateKey{"test": key}, nginxmodule.SourcePurpose, true))
 	}
 	publish(first, firstKey, "v1.0.0")
 	publish(second, secondKey, "v1.0.0")
@@ -101,16 +100,20 @@ func TestModuleReleaseDiscoveryAndIndependentHistory(t *testing.T) {
 		entry nginxmodule.IndexEntry
 		tag   string
 	}{{first, "v3.0.0"}, {first, "v1.0.0"}, {second, "v1.0.0"}} {
-		manifest, receipt, err := source.releaseManifest(t.Context(), choice.entry, choice.tag)
-		if err != nil || manifest.Module.ID != choice.entry.ID || receipt.Tag != choice.tag {
+		manifest, _, err := source.releaseManifest(t.Context(), choice.entry, choice.tag)
+		if err != nil || manifest.ID != choice.entry.ID || manifest.Release.Tag != choice.tag {
 			t.Fatalf("could not verify independently selected release: %+v %v", manifest, err)
 		}
 	}
 	if _, _, err := source.releaseManifest(t.Context(), first, "v4.0.0"); err == nil {
 		t.Fatal("prerelease was installable")
 	}
+	put("/repos/"+first.Repository+"/commits/v3.0.0.json", map[string]string{"sha": strings.Repeat("d", 40)})
+	if _, _, err := source.releaseManifest(t.Context(), first, "v3.0.0"); err == nil {
+		t.Fatal("accepted moved tag")
+	}
 	for _, path := range requests {
-		if strings.HasSuffix(path, ".sh") || strings.HasSuffix(path, ".so") {
+		if strings.HasSuffix(path, ".tar.gz") || strings.HasSuffix(path, ".so") {
 			t.Fatalf("preparing a release fetched an executable asset: %s", path)
 		}
 	}

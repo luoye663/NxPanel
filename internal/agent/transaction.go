@@ -27,6 +27,7 @@ import (
 const maxOperationIDLength = 128
 
 var ErrFileConflict = errors.New("file changed since preview")
+var errFileRollback = errors.New("file transaction rollback failed")
 
 // FileChange 表示一个文件变更操作
 type FileChange struct {
@@ -331,7 +332,9 @@ func (tx *Transaction) Apply(ctx context.Context, changes []FileChange) error {
 		if err := tx.applyOne(ch); err != nil {
 			// 执行失败，立即回滚
 			slog.Error("文件变更执行失败，开始回滚", "change_type", ch.Type, "path", ch.Path, "error", err)
-			_ = tx.Rollback(ctx)
+			if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+				err = errors.Join(err, errFileRollback, rollbackErr)
+			}
 			return fmt.Errorf("变更执行失败 %s %s: %w", ch.Type, ch.Path, err)
 		}
 		slog.Info("文件变更已执行", "type", ch.Type, "path", ch.Path)

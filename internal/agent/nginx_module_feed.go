@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
+	"github.com/luoye663/nxpanel/internal/trust"
 	"github.com/luoye663/nxpanel/internal/update"
 )
 
@@ -53,7 +53,11 @@ func (source moduleSource) trustKeys() (map[string]ed25519.PublicKey, error) {
 	if source.test {
 		return source.keys, nil
 	}
-	return nginxmodule.Keys(nginxmodule.TrustKeys, update.TrustKeys)
+	keys, err := trust.Keys(trust.RootPublicKey)
+	if err != nil || len(keys) != 1 {
+		return nil, fmt.Errorf("未内置有效的 NxPanel 根公钥")
+	}
+	return keys, nil
 }
 
 type moduleSource struct {
@@ -209,7 +213,7 @@ func (s *Server) loadModuleFeed(ctx context.Context, fresh bool) (_ moduleFeed, 
 	if !fresh && s.moduleFeed.fetchErr != nil && time.Since(s.moduleFeed.failedAt) < 10*time.Second {
 		return moduleFeed{}, s.moduleFeed.fetchErr
 	}
-	if !fresh && s.moduleFeed.fetchErr == nil && time.Since(s.moduleFeed.fetched) < 2*time.Minute {
+	if !fresh && s.moduleFeed.fetchErr == nil && time.Since(s.moduleFeed.fetched) < 2*time.Minute && time.Now().Before(s.moduleFeed.floor.ExpiresAt) {
 		return s.moduleFeed, nil
 	}
 	defer func() {
@@ -236,6 +240,9 @@ func (s *Server) loadModuleFeed(ctx context.Context, fresh bool) (_ moduleFeed, 
 	feed, err := source.verifyIndex(snapshot, previous.Floor)
 	if err != nil {
 		return moduleFeed{}, err
+	}
+	if !time.Now().Before(feed.floor.ExpiresAt) {
+		return moduleFeed{}, fmt.Errorf("模块目录授权已过期")
 	}
 	snapshot.Floor = feed.floor
 	if previous.Floor != feed.floor || !bytes.Equal(previous.Signature, snapshot.Signature) {
@@ -268,10 +275,7 @@ func (source moduleSource) readIndexSnapshot() (moduleIndexSnapshot, error) {
 	if err := readModuleState(source.indexStatePath(), 4*nginxmodule.MaxEnvelope, &snapshot); err != nil {
 		return snapshot, err
 	}
-	var signature nginxmodule.IndexSignature
-	if len(snapshot.Index) > nginxmodule.MaxEnvelope || len(snapshot.Signature) > nginxmodule.MaxEnvelope ||
-		update.Decode(bytes.NewReader(snapshot.Signature), &signature) != nil || snapshot.Floor.Sequence == 0 ||
-		snapshot.Floor.Sequence != signature.Sequence || snapshot.Floor.Digest != sha256Text(snapshot.Index) {
+	if feed, err := source.verifyIndex(snapshot, nginxmodule.Floor{}); err != nil || feed.floor != snapshot.Floor {
 		return snapshot, fmt.Errorf("本地模块索引版本记录不可核验")
 	}
 	return snapshot, nil
@@ -282,14 +286,6 @@ func (source moduleSource) verifyIndex(snapshot moduleIndexSnapshot, floor nginx
 	if err != nil {
 		return moduleFeed{}, err
 	}
-	updateKeys, err := update.Keys(update.TrustKeys)
-	if err != nil {
-		return moduleFeed{}, err
-	}
-	entries, next, err := nginxmodule.VerifyIndex(snapshot.Index, snapshot.Signature, keys, updateKeys, floor, source.test)
+	entries, next, err := nginxmodule.VerifyIndex(snapshot.Index, snapshot.Signature, keys, nil, floor, source.test)
 	return moduleFeed{entries: entries, floor: next}, err
-}
-
-func moduleAssetMatches(body []byte, asset nginxmodule.Asset) bool {
-	return int64(len(body)) == asset.Size && fmt.Sprintf("%x", sha256.Sum256(body)) == asset.SHA256
 }

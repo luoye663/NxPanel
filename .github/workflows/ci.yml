@@ -50,8 +50,8 @@ jobs:
       - name: Run tests
         run: make test
 
-      - name: Test module index signing workflow
-        run: bash scripts/test-nginx-module-index.sh
+      - name: Test Agent module development source
+        run: go test -tags module_dev ./internal/agent -run '^TestModule'
 
       - name: Run vet
         run: make vet

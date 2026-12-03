@@ -34,7 +34,7 @@ func (source moduleSource) fragmentPath(id string) string {
 }
 
 func (source moduleSource) assetPath(id, digest string) string {
-	return filepath.Join(source.stateDir(), digest, id+".so")
+	return filepath.Join(source.stateDir(), id+"-"+digest, id+".so")
 }
 
 func (source moduleSource) parseFragment(id string, data []byte) (managedModule, bool) {
@@ -48,8 +48,8 @@ func (source moduleSource) parseFragment(id string, data []byte) (managedModule,
 		(id == nginxmodule.GeoIP2) != (symbol == nginxmodule.Symbol) {
 		return entry, false
 	}
-	digest := filepath.Base(filepath.Dir(path))
-	return entry, nginxmodule.ValidDigest(digest) && path == source.assetPath(id, digest)
+	digest, ok := strings.CutPrefix(filepath.Base(filepath.Dir(path)), id+"-")
+	return entry, ok && nginxmodule.ValidDigest(digest) && path == source.assetPath(id, digest)
 }
 
 func (source moduleSource) managedModules(instance moduleRuntime) (map[string]managedModule, error) {

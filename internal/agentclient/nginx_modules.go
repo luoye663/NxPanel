@@ -43,7 +43,7 @@ func (c *Client) NginxModuleList(ctx context.Context, refresh bool) (nginxmodule
 	return resp.Data, nil
 }
 
-func (c *Client) InstallNginxModule(ctx context.Context, request nginxmodule.InstallRequest) (nginxmodule.Result, error) {
+func (c *Client) InstallNginxModule(ctx context.Context, request nginxmodule.AgentAction) (nginxmodule.Result, error) {
 	return c.nginxModuleAction(ctx, "install", request)
 }
 
@@ -77,11 +77,11 @@ func (c *Client) NginxModulePreflight(ctx context.Context, id, tag string) (ngin
 	return resp.Data, nil
 }
 
-func (c *Client) UninstallNginxModule(ctx context.Context, request nginxmodule.InstallRequest) (nginxmodule.Result, error) {
+func (c *Client) UninstallNginxModule(ctx context.Context, request nginxmodule.AgentAction) (nginxmodule.Result, error) {
 	return c.nginxModuleAction(ctx, "uninstall", request)
 }
 
-func (c *Client) nginxModuleAction(ctx context.Context, action string, request nginxmodule.InstallRequest) (nginxmodule.Result, error) {
+func (c *Client) nginxModuleAction(ctx context.Context, action string, request nginxmodule.AgentAction) (nginxmodule.Result, error) {
 	var result nginxmodule.Result
 	var resp struct {
 		OK   bool               `json:"ok"`

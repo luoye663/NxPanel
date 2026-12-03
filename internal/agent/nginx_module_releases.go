@@ -79,29 +79,42 @@ func (source moduleSource) releasePage(ctx context.Context, entry nginxmodule.In
 	return result, nil
 }
 
-func (source moduleSource) releaseManifest(ctx context.Context, entry nginxmodule.IndexEntry, tag string) (nginxmodule.Manifest, moduleReceipt, error) {
+func (source moduleSource) releaseManifest(ctx context.Context, entry nginxmodule.IndexEntry, tag string) (nginxmodule.SourceManifest, []byte, error) {
 	var published githubModuleRelease
-	var receipt moduleReceipt
 	if err := source.githubReleases(ctx, entry.Repository, "/tags/"+tag, "", &published); err != nil {
-		return nginxmodule.Manifest{}, receipt, err
+		return nginxmodule.SourceManifest{}, nil, err
 	}
 	if !published.stable() || published.Tag != tag {
-		return nginxmodule.Manifest{}, receipt, fmt.Errorf("所选版本不是已发布的正式 Release")
+		return nginxmodule.SourceManifest{}, nil, fmt.Errorf("所选版本不是已发布的正式 Release")
 	}
 	release := nginxmodule.Release{Repository: entry.Repository, Tag: tag}
 	raw, err := source.fetch(ctx, nginxmodule.ManifestName, nginxmodule.MaxEnvelope, release)
 	if err != nil {
-		return nginxmodule.Manifest{}, receipt, err
+		return nginxmodule.SourceManifest{}, nil, err
 	}
 	signature, err := source.fetch(ctx, nginxmodule.ManifestSig, nginxmodule.MaxEnvelope, release)
 	if err != nil {
-		return nginxmodule.Manifest{}, receipt, err
+		return nginxmodule.SourceManifest{}, nil, err
 	}
-	manifest, err := nginxmodule.VerifyManifest(raw, signature, entry, tag, source.test)
+	manifest, err := nginxmodule.VerifySource(raw, signature, entry, tag, source.test)
 	if err != nil {
-		return nginxmodule.Manifest{}, receipt, err
+		return nginxmodule.SourceManifest{}, nil, err
 	}
-	return manifest, moduleReceipt{Tag: tag, Manifest: raw, Signature: signature}, nil
+	address := "https://api.github.com/repos/" + entry.Repository + "/commits/" + tag
+	if source.test {
+		address = source.base + "repos/" + entry.Repository + "/commits/" + tag + ".json"
+	}
+	commitJSON, err := fetchModuleResource(ctx, moduleCatalogClient, address, "模块 tag 对应的提交", 1<<20)
+	if err != nil {
+		return nginxmodule.SourceManifest{}, nil, err
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if json.Unmarshal(commitJSON, &commit) != nil || commit.SHA != manifest.Commit {
+		return nginxmodule.SourceManifest{}, nil, fmt.Errorf("GitHub tag 对应的提交与签名清单不符")
+	}
+	return manifest, raw, nil
 }
 
 func (s *Server) handleNginxModuleReleases(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +163,7 @@ func (s *Server) handleNginxModulePreflight(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
 	defer cancel()
 	offer, err := s.prepareModuleInstall(ctx, id, tag, false)
-	result := nginxmodule.Preflight{Tag: tag, Version: offer.asset.Version, Runtime: offer.status.Runtime, Confirmation: offer.confirmation}
+	result := nginxmodule.Preflight{Tag: tag, Version: offer.manifest.Release.Tag, Runtime: offer.status.Runtime, Confirmation: offer.confirmation}
 	if err != nil {
 		result.Reason = err.Error()
 	}
@@ -159,7 +172,7 @@ func (s *Server) handleNginxModulePreflight(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh bool) (moduleOffer, error) {
 	var offer moduleOffer
-	if err := s.moduleSource.checkScriptJournal(); err != nil {
+	if err := s.moduleSource.checkActivationJournal(); err != nil {
 		return offer, err
 	}
 	feed, err := s.loadModuleFeed(ctx, fresh)
@@ -183,24 +196,24 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 	if err != nil {
 		return offer, err
 	}
-	manifest, receipt, err := s.moduleSource.releaseManifest(ctx, entry, tag)
+	manifest, raw, err := s.moduleSource.releaseManifest(ctx, entry, tag)
 	if err != nil {
 		return offer, err
 	}
-	asset, found := manifest.Match(target)
+	recipe, found := manifest.Match(target, moduleConfigureHash(version))
 	if !found {
-		return offer, fmt.Errorf("所选 Release 没有匹配当前系统、架构和 Nginx 二进制的构建")
+		return offer, fmt.Errorf("所选源码 Release 没有匹配当前系统、架构和运行时的构建配方")
 	}
-	path := s.moduleSource.assetPath(id, asset.SHA256)
-	if err := s.moduleActionReadiness(ctx, instance, true, id, path); err != nil {
+	credential, err := checkModuleBuild(ctx, recipe)
+	if err != nil {
 		return offer, err
 	}
 	entryBytes, err := json.Marshal(entry)
 	if err != nil {
 		return offer, err
 	}
-	offer.module, offer.asset, offer.path, offer.receipt = manifest.Module, asset, path, receipt
-	offer.identity = "install " + sha256Text(entryBytes) + " " + sha256Text(receipt.Manifest) + " " + asset.SHA256
+	offer.manifest, offer.recipe, offer.credential = manifest, recipe, credential
+	offer.identity = "install " + sha256Text(entryBytes) + " " + sha256Text(raw) + " " + recipe.ConfigureSHA256
 	offer.confirmation = moduleConfirmation(instance, offer.identity)
 	return offer, nil
 }

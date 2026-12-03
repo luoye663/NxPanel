@@ -23,16 +23,16 @@ const nginxModuleTargetType = "nginx_module"
 const nginxModuleUnconfirmed = "NGINX_MODULE_UNCONFIRMED"
 
 type nginxModuleJob struct {
-	ID           string `json:"id"`
-	ModuleID     string `json:"module_id"`
-	Action       string `json:"action"`
-	State        string `json:"state"`
-	Message      string `json:"message,omitempty"`
-	ScriptDetail string `json:"script_detail,omitempty"`
+	ID          string `json:"id"`
+	ModuleID    string `json:"module_id"`
+	Action      string `json:"action"`
+	State       string `json:"state"`
+	Message     string `json:"message,omitempty"`
+	BuildDetail string `json:"build_detail,omitempty"`
 }
 
 func moduleJobFromOperation(op *repo.Operation) nginxModuleJob {
-	job := nginxModuleJob{ID: op.ID, ModuleID: op.TargetID, Action: "install", State: op.Status, Message: op.ErrorMessage, ScriptDetail: op.Stderr}
+	job := nginxModuleJob{ID: op.ID, ModuleID: op.TargetID, Action: "install", State: op.Status, Message: op.ErrorMessage, BuildDetail: op.Stderr}
 	if op.Action == nginxModuleUninstallAction {
 		job.Action = "uninstall"
 	}
@@ -160,16 +160,17 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 	}
 	go func() {
 		defer finish()
+		action := nginxmodule.AgentAction{InstallRequest: request, OperationID: opID}
 		var result nginxmodule.Result
 		var err error
 		switch {
 		case !uninstall:
-			result, err = s.agentClient.InstallNginxModule(s.Context(), request)
+			result, err = s.agentClient.InstallNginxModule(s.Context(), action)
 		case request.ID != nginxmodule.GeoIP2:
-			result, err = s.agentClient.UninstallNginxModule(s.Context(), request)
+			result, err = s.agentClient.UninstallNginxModule(s.Context(), action)
 		case s.geoAccessSvc != nil && s.accessPolicySvc != nil:
 			result, err = s.geoAccessSvc.WithModuleRemoval(s.accessPolicySvc.CheckGeoIP2Removal, func() (nginxmodule.Result, error) {
-				return s.agentClient.UninstallNginxModule(s.Context(), request)
+				return s.agentClient.UninstallNginxModule(s.Context(), action)
 			})
 		default:
 			result = nginxmodule.Result{State: "failed", Message: "无法核验地域访问依赖，未卸载"}
@@ -177,8 +178,8 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 		saveCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		detail := ""
-		if result.ExitCode != nil && nginxmodule.ValidDigest(result.ScriptSHA256) {
-			detail = fmt.Sprintf("脚本版本 %s，SHA-256 %s，退出状态 %d", result.Version, result.ScriptSHA256, *result.ExitCode)
+		if nginxmodule.ValidDigest(result.ModuleSHA256) {
+			detail = fmt.Sprintf("模块版本 %s，产物 SHA-256 %s", result.Version, result.ModuleSHA256)
 		}
 		switch {
 		case err != nil:

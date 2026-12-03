@@ -53,8 +53,9 @@ func NewPathPolicyFromConfig(cfg *app.Config) *PathPolicy {
 
 // PathPolicy 路径安全策略
 type PathPolicy struct {
-	roots     []string
-	protected string
+	roots                  []string
+	protected              string
+	moduleTransactionFiles []string
 }
 
 // Roots 返回当前生效的允许目录列表（只读副本）
@@ -77,11 +78,24 @@ func NewDefaultPathPolicy() *PathPolicy {
 // Validate 检查路径是否在允许的目录内
 // 返回清理后的路径和错误
 func (p *PathPolicy) Validate(path string) (string, error) {
+	moduleFile := false
+	for _, exact := range p.moduleTransactionFiles {
+		if path == exact {
+			if parent, err := trustedRuntimeDir(filepath.Dir(exact)); err != nil || parent != filepath.Dir(exact) {
+				return "", errors.New("模块事务的父目录不可信")
+			}
+			if info, err := os.Lstat(exact); err == nil && (!info.Mode().IsRegular() || !runtimeOwned(info)) || err != nil && !os.IsNotExist(err) {
+				return "", errors.New("模块事务的目标不可信")
+			}
+			moduleFile = true
+			break
+		}
+	}
 	for _, protected := range []string{moduleStateDir, moduleTestStateDir} {
 		clean := filepath.Clean(path)
 		_, inside := security.CleanAbsWithin(path, []string{protected})
 		_, contains := security.CleanAbsWithin(protected, []string{clean})
-		if clean == "/" || clean == protected || strings.HasPrefix(clean, protected+"/") || strings.HasPrefix(protected, clean+"/") || inside == nil || contains == nil {
+		if !moduleFile && (clean == "/" || clean == protected || strings.HasPrefix(clean, protected+"/") || strings.HasPrefix(protected, clean+"/") || inside == nil || contains == nil) {
 			return "", errors.New("模块系统目录不允许通过文件管理访问")
 		}
 	}
@@ -93,6 +107,9 @@ func (p *PathPolicy) Validate(path string) (string, error) {
 		if ancestor || inside == nil || contains == nil {
 			return "", errors.New("更新程序目录不允许通过文件管理访问")
 		}
+	}
+	if moduleFile {
+		return path, nil
 	}
 	return security.CleanAbsWithin(path, p.roots)
 }

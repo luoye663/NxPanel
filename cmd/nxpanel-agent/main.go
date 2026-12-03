@@ -25,6 +25,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == agent.ModuleBuildMode {
+		if err := agent.ModuleBuildChild(os.Args[2], os.Args[3:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// 解析命令行参数
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
 	migrateConfig := flag.Bool("migrate-config", false, "迁移配置文件（添加缺失字段、标记废弃字段）")

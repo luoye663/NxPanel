@@ -30,8 +30,6 @@ const (
 	Purpose       = "nxpanel-update/v1"
 )
 
-var TrustKeys string
-
 type Manifest struct {
 	Product  string  `json:"product"`
 	Protocol int     `json:"protocol"`

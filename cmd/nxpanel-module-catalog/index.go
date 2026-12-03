@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"fmt"
 	"math"
@@ -10,49 +9,46 @@ import (
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
-	"github.com/luoye663/nxpanel/internal/update"
+	"github.com/luoye663/nxpanel/internal/trust"
 )
 
 func indexTrust() (map[string]ed25519.PublicKey, map[string]ed25519.PublicKey, error) {
-	updateValue := os.Getenv("NXPANEL_UPDATE_TRUST_KEYS")
-	trust, err := nginxmodule.Keys(os.Getenv("NXPANEL_MODULE_TRUST_KEYS"), updateValue)
-	if err != nil {
-		return nil, nil, err
+	roots, err := trust.Keys(os.Getenv("NXPANEL_ROOT_PUBLIC_KEY"))
+	if err != nil || len(roots) != 1 {
+		return nil, nil, fmt.Errorf("exactly one NxPanel root public key is required")
 	}
-	updateKeys, err := update.Keys(updateValue)
-	return trust, updateKeys, err
+	updateKeys, err := trust.Keys(os.Getenv("NXPANEL_UPDATE_TRUST_KEYS"))
+	return roots, updateKeys, err
 }
 
-func indexFloor(dir string, trust, updateKeys map[string]ed25519.PublicKey, bootstrap bool) (nginxmodule.Floor, error) {
+func readIndex(dir string, roots, updateKeys map[string]ed25519.PublicKey) ([]nginxmodule.IndexEntry, nginxmodule.Floor, error) {
 	raw, err := readBuildFile(filepath.Join(dir, nginxmodule.IndexName), nginxmodule.MaxEnvelope)
 	if err != nil {
-		return nginxmodule.Floor{}, err
+		return nil, nginxmodule.Floor{}, err
 	}
 	signature, err := readBuildFile(filepath.Join(dir, nginxmodule.IndexSigName), nginxmodule.MaxEnvelope)
-	if bootstrap && os.IsNotExist(err) {
-		var entries []nginxmodule.IndexEntry
-		if update.Decode(bytes.NewReader(raw), &entries) == nil && entries != nil && len(entries) == 0 {
-			return nginxmodule.Floor{}, nil
-		}
-		return nginxmodule.Floor{}, fmt.Errorf("an unsigned base index must be an empty JSON array")
-	}
 	if err != nil {
-		return nginxmodule.Floor{}, err
+		return nil, nginxmodule.Floor{}, err
 	}
-	_, floor, err := nginxmodule.VerifyIndex(raw, signature, trust, updateKeys, nginxmodule.Floor{}, false)
-	return floor, err
+	return nginxmodule.VerifyIndex(raw, signature, roots, updateKeys, nginxmodule.Floor{}, false)
 }
 
 func verifyIndex(input, base string) error {
-	trust, updateKeys, err := indexTrust()
+	roots, updateKeys, err := indexTrust()
 	if err != nil {
 		return err
 	}
-	proposed, err := indexFloor(input, trust, updateKeys, false)
-	if err != nil || base == "" {
+	_, proposed, err := readIndex(input, roots, updateKeys)
+	if err != nil {
 		return err
 	}
-	current, err := indexFloor(base, trust, updateKeys, true)
+	if !time.Now().Before(proposed.ExpiresAt) {
+		return fmt.Errorf("the proposed module index has expired")
+	}
+	if base == "" {
+		return nil
+	}
+	_, current, err := readIndex(base, roots, updateKeys)
 	if err != nil {
 		return fmt.Errorf("invalid main index: %w", err)
 	}
@@ -63,21 +59,26 @@ func verifyIndex(input, base string) error {
 }
 
 func signIndex(input, output, base string, sequence uint64) error {
-	trust, updateKeys, err := indexTrust()
+	root := os.Getenv("NXPANEL_ROOT_PUBLIC_KEY")
+	roots, updateKeys, err := indexTrust()
 	if err != nil {
 		return err
 	}
 	if base != "" {
-		current, err := indexFloor(base, trust, updateKeys, true)
+		_, current, err := readIndex(base, roots, updateKeys)
 		if err != nil {
 			return fmt.Errorf("invalid main index: %w", err)
 		}
 		if current.Sequence == math.MaxUint64 {
 			return fmt.Errorf("main index sequence cannot be incremented")
 		}
-		sequence = max(uint64(time.Now().Unix()), current.Sequence+1)
+		if sequence == 0 {
+			sequence = max(uint64(time.Now().Unix()), current.Sequence+1)
+		} else if sequence <= current.Sequence {
+			return fmt.Errorf("index sequence must exceed %d", current.Sequence)
+		}
 	}
-	keys, err := signingKeys(trust, "NXPANEL_MODULE_SIGNING_KEYS")
+	id, key, err := trust.AuthorizedPrivate(os.Getenv("NXPANEL_ROOT_SIGNING_KEY"), root)
 	if err != nil {
 		return err
 	}
@@ -85,7 +86,7 @@ func signIndex(input, output, base string, sequence uint64) error {
 	if err != nil {
 		return err
 	}
-	files, err := signedIndex(raw, sequence, keys, trust, updateKeys, false)
+	files, err := signedIndex(raw, sequence, map[string]ed25519.PrivateKey{id: key}, roots, updateKeys, false)
 	if err != nil {
 		return err
 	}

@@ -1238,6 +1238,7 @@ main() {
 
     stop_existing_services
     create_user
+    ensure_system_user_group "nxpanel-build"
     create_directories
     copy_files
     generate_config

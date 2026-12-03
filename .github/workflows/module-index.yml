@@ -1,0 +1,37 @@
+name: Verify signed module index
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [catalog/nginx-modules/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - env:
+          NXPANEL_ROOT_PUBLIC_KEY: ${{ vars.NXPANEL_ROOT_PUBLIC_KEY }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          index=catalog/nginx-modules
+          tools=$GITHUB_WORKSPACE
+          args=(-input "$GITHUB_WORKSPACE/$index")
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA:.github/workflows/module-index.yml"; then
+            tools=$RUNNER_TEMP/trusted-tools
+            mkdir -p "$tools"
+            git archive "$BASE_SHA" | tar -x -C "$tools"
+            if [[ -f "$tools/$index/modules.sig.json" ]]; then args+=(-base-index-dir "$tools/$index"); fi
+          fi
+          go -C "$tools" run ./cmd/nxpanel-module-catalog "${args[@]}" check-index
