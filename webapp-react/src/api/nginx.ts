@@ -107,10 +107,23 @@ export interface NginxModuleReleases {
   next_page?: number
 }
 
+export interface NginxModulePreflightDeps {
+  shared_lib: string
+  packages?: string[]
+  manager?: string
+  installed: boolean
+}
+
 export interface NginxModulePreflight {
   tag: string
   version?: string
   runtime?: string
+  os?: string
+  arch?: string
+  symbol?: string
+  asset_size?: number
+  asset_sha256?: string
+  runtime_deps?: NginxModulePreflightDeps
   confirmation?: string
   reason?: string
   build?: NginxModuleBuild

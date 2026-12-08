@@ -106,6 +106,48 @@ docker run --rm --entrypoint /bin/sh \
 bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-fixture --manual
 ```
 
+## 生成生产环境密钥与签发 `trust.json`
+
+`make dev-seed` 仅生成**本地联调测试密钥**（`dev-root-1` 等），**切勿用于生产环境**。生产环境请按以下步骤在可信设备生成正式四权密钥并签发 `trust.json`（详见[根签名与授权](signing-trust.md)）：
+
+1. **生成四对生产 Ed25519 密钥**（`keys/` 已被 `.gitignore` 忽略；`root` 私钥务必离线保管，`catalog` 私钥只留维护者本机）：
+
+   ```sh
+   mkdir -p -m 700 ./keys
+   # 1) 根密钥（离线设备保管，其 trust.pub 整行作为 NXPANEL_ROOT_PUBLIC_KEY）
+   go run ./cmd/nxpanel-update-package -keygen ./keys/root -key-id nxpanel-root-1
+   # 2) 面板在线更新密钥（仅用于主仓库发布工作流）
+   go run ./cmd/nxpanel-update-package -keygen ./keys/update -key-id release-1
+   # 3) 模块目录签发密钥（保留在维护者本机，用于模式 B 本地签发 catalog.json）
+   go run ./cmd/nxpanel-update-package -keygen ./keys/catalog -key-id catalog-1
+   # 4) 模块构建签名密钥（仅放到构建主机的隔离 signer 容器 secrets/signing.key）
+   go run ./cmd/nxpanel-update-package -keygen ./keys/module-build -key-id module-build-1
+   ```
+
+   同时为构建服务 `/admin/` 控制台生成高强度登录 Key（写入构建机 `.env` 的 `BUILDER_WEB_KEY`）：
+
+   ```sh
+   openssl rand -hex 32
+   ```
+
+2. **填写并离线签发角色授权清单 `trust.json`**：
+
+   ```sh
+   cp -i catalog/trust/trust.example.json ./keys/trust-draft.json
+   # 将 ./keys/update/trust.pub、./keys/catalog/trust.pub、./keys/module-build/trust.pub 的完整一行
+   # 分别填入 ./keys/trust-draft.json 的 update_keys、catalog_keys、build_keys 字段
+
+   export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./keys/root/trust.pub)"
+   go run ./cmd/nxpanel-trust -sign ./keys/trust-draft.json \
+     -key ./keys/root/signing.key -out ./keys/trust-signed
+   go run ./cmd/nxpanel-trust -check ./keys/trust-signed
+   ```
+
+3. **分发与导入**：
+   - 将 `./keys/root/trust.pub` 作为 `NXPANEL_ROOT_PUBLIC_KEY` 编译进 NxPanel 发行版和构建服务镜像。
+   - 将 `./keys/module-build/signing.key` 通过 `./deploy.sh --signing-key` 交给构建服务 `signer` 容器。
+   - 登录构建服务 `/admin/?tab=trust`，点击 **「更新根签授权清单」**，粘贴 `./keys/trust-signed/trust.json` 与 `trust.sig` 验签生效。
+
 ## 官方发布
 
 1. **模块源码仓库**（如 `NxPanel-NginxModel-GeoIP2`）：完全独立，**不绑定 NxPanel 主仓库 commit hash，不需要模块私钥或安装脚本**。运行工作流 **Publish GeoIP2 source release**（或直接发布根目录包含 `config` 的标准 Nginx 模块源码 Release）即可产出纯源码归档。

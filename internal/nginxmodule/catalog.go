@@ -440,13 +440,26 @@ type ReleasePage struct {
 	NextPage int      `json:"next_page,omitempty"`
 }
 
+type PreflightDeps struct {
+	SharedLib string   `json:"shared_lib"`
+	Packages  []string `json:"packages,omitempty"`
+	Manager   string   `json:"manager,omitempty"`
+	Installed bool     `json:"installed"`
+}
+
 type Preflight struct {
-	Tag          string       `json:"tag"`
-	Version      string       `json:"version,omitempty"`
-	Runtime      string       `json:"runtime,omitempty"`
-	Confirmation string       `json:"confirmation,omitempty"`
-	Reason       string       `json:"reason,omitempty"`
-	Build        *BuildStatus `json:"build,omitempty"`
+	Tag          string         `json:"tag"`
+	Version      string         `json:"version,omitempty"`
+	Runtime      string         `json:"runtime,omitempty"`
+	OS           string         `json:"os,omitempty"`
+	Arch         string         `json:"arch,omitempty"`
+	Symbol       string         `json:"symbol,omitempty"`
+	AssetSize    int64          `json:"asset_size,omitempty"`
+	AssetSHA256  string         `json:"asset_sha256,omitempty"`
+	RuntimeDeps  *PreflightDeps `json:"runtime_deps,omitempty"`
+	Confirmation string         `json:"confirmation,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Build        *BuildStatus   `json:"build,omitempty"`
 }
 
 type Result struct {

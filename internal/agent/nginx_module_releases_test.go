@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -250,5 +252,41 @@ func TestModuleBuildStatusTokenlessAndPendingApproval(t *testing.T) {
 		if status.State != tc.state || status.CanSubmit != tc.canSubmit {
 			t.Fatalf("state=%s got %+v, want CanSubmit=%v", tc.state, status, tc.canSubmit)
 		}
+	}
+}
+
+func TestPreflightRuntimeDepsAndSharedLibraryProbe(t *testing.T) {
+	dir := t.TempDir()
+	if hasSharedLibrary("libmaxminddb.so", []string{dir}) {
+		t.Fatal("detected missing shared library")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libmaxminddb.so.0.0.7"), []byte("elf"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !hasSharedLibrary("libmaxminddb.so", []string{dir}) {
+		t.Fatal("did not detect versioned shared library")
+	}
+	deps := &nginxmodule.RuntimeDeps{
+		SharedLib: "libmaxminddb.so",
+		Packages: map[string][]string{
+			"ubuntu": {"libmaxminddb0"},
+			"rocky":  {"libmaxminddb"},
+			"alpine": {"libmaxminddb"},
+		},
+	}
+	ubuntu := preflightRuntimeDeps(nginxmodule.Target{OS: "ubuntu:24.04"}, deps)
+	if ubuntu == nil || ubuntu.SharedLib != "libmaxminddb.so" || ubuntu.Manager != "apt-get" || len(ubuntu.Packages) != 1 || ubuntu.Packages[0] != "libmaxminddb0" {
+		t.Fatalf("unexpected ubuntu preflight deps: %+v", ubuntu)
+	}
+	rocky := preflightRuntimeDeps(nginxmodule.Target{OS: "rocky:9"}, deps)
+	if rocky == nil || rocky.Manager != "dnf" || len(rocky.Packages) != 1 || rocky.Packages[0] != "libmaxminddb" {
+		t.Fatalf("unexpected rocky preflight deps: %+v", rocky)
+	}
+	alpine := preflightRuntimeDeps(nginxmodule.Target{OS: "alpine:3.21"}, deps)
+	if alpine == nil || alpine.Manager != "apk" || len(alpine.Packages) != 1 || alpine.Packages[0] != "libmaxminddb" {
+		t.Fatalf("unexpected alpine preflight deps: %+v", alpine)
+	}
+	if preflightRuntimeDeps(nginxmodule.Target{OS: "ubuntu:24.04"}, nil) != nil {
+		t.Fatal("expected nil preflight deps when module declares none")
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
@@ -76,11 +78,85 @@ func (s *Server) handleNginxModulePreflight(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
 	defer cancel()
 	offer, err := s.prepareModuleInstall(ctx, id, tag, false)
-	result := nginxmodule.Preflight{Tag: tag, Version: offer.asset.Version, Runtime: offer.status.Runtime, Confirmation: offer.confirmation, Build: offer.buildStatus}
+	result := nginxmodule.Preflight{
+		Tag:          tag,
+		Version:      offer.asset.Version,
+		Runtime:      offer.status.Runtime,
+		OS:           offer.target.OS,
+		Arch:         offer.target.Arch,
+		Symbol:       offer.module.Symbol,
+		AssetSize:    offer.asset.Size,
+		AssetSHA256:  offer.asset.SHA256,
+		RuntimeDeps:  preflightRuntimeDeps(offer.target, offer.module.RuntimeDeps),
+		Confirmation: offer.confirmation,
+		Build:        offer.buildStatus,
+	}
 	if err != nil {
 		result.Reason = err.Error()
 	}
 	writeAgentOK(w, result)
+}
+
+func preflightRuntimeDeps(target nginxmodule.Target, deps *nginxmodule.RuntimeDeps) *nginxmodule.PreflightDeps {
+	if deps == nil || deps.SharedLib == "" {
+		return nil
+	}
+	osID, _, _ := strings.Cut(target.OS, ":")
+	var pkgs []string
+	if len(deps.Packages[osID]) > 0 {
+		pkgs = append([]string(nil), deps.Packages[osID]...)
+	}
+	return &nginxmodule.PreflightDeps{
+		SharedLib: deps.SharedLib,
+		Packages:  pkgs,
+		Manager:   packageManagerForOS(osID),
+		Installed: hasSharedLibrary(deps.SharedLib, standardSharedLibDirs),
+	}
+}
+
+func packageManagerForOS(osID string) string {
+	switch osID {
+	case "debian", "ubuntu":
+		return "apt-get"
+	case "rocky":
+		return "dnf"
+	case "alpine":
+		return "apk"
+	default:
+		return ""
+	}
+}
+
+var standardSharedLibDirs = []string{
+	"/lib",
+	"/usr/lib",
+	"/lib64",
+	"/usr/lib64",
+	"/usr/local/lib",
+	"/lib/x86_64-linux-gnu",
+	"/usr/lib/x86_64-linux-gnu",
+	"/lib/aarch64-linux-gnu",
+	"/usr/lib/aarch64-linux-gnu",
+}
+
+func hasSharedLibrary(sharedLib string, dirs []string) bool {
+	if !nginxmodule.ValidSharedLib(sharedLib) {
+		return false
+	}
+	prefix := sharedLib + "."
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == sharedLib || strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh bool) (moduleOffer, error) {
