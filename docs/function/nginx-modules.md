@@ -1,45 +1,96 @@
 # Nginx 模块发布与联调
 
-NxPanel 采用**声明式安装 + 角色三权分离**架构：
+NxPanel 采用**声明式安装 + 角色三权分离 + 申请审批制**架构：
 
 - 主仓库只维护极简的[根签角色授权清单](signing-trust.md)（`update_keys` / `catalog_keys` / `build_keys`），不存放模块列表。
 - 模块列表、声明式运行库依赖和源码版本由维护者在 `nginx-module-builder` 的 `/admin/` 自由增删改查并按需**手动同步**，再通过本地 `catalog` 私钥一行命令签名粘贴发布（构建机不持有 `catalog` 私钥）。
+- **免构建令牌 + 管理员审批**：用户端发现缺少当前系统对应的 `.so` 时（即使构建服务尚未配置对应运行时适配器），无需配置任何构建令牌，直接在面板点击 **「申请构建」**；构建服务按指纹去重并限流落库为「等待管理员审核」，管理员在 `/admin/?tab=builds` 审核点击 **「允许构建」** 后才由 Worker 启动 Docker 编译。
+- **运行时适配器全量 CRUD**：支持在 `/admin/?tab=adapters` 自由增删改查各系统版本/架构/运行时的编译适配器（可一键导入常用 Ubuntu/Debian 模板，也可自定义填写其他发行版或外部预置镜像）。
 - **零远程 root 脚本**：彻底取消 `install.sh` / `uninstall.sh`。Agent 验签 `.so` 后由内置开源 Go 代码原子试载、按签名声明安装缺失系统运行库（从系统官方源）、写入配置并平滑重载 Nginx。
 
 - [模块商店使用指南](../nginx-module-store-usage.md) · [模块服务部署指南](../nginx-module-store-deployment.md)
 
-## 本地快速联调（零 GitHub，30 秒启动）
+## 本地完整联调（含真实编译、审批与安装）
 
-**只用测试 VM 或临时容器。**
+**只用测试 VM 或临时容器。** 以下步骤可在本地完整跑通「用户申请构建 → 管理员审批 → Docker 真实编译 → 离线签名 → 面板安装 GeoIP2」全链路。
 
-### 方式 1：直连本地 `nginx-module-builder`（推荐）
+### 方式 1：本地完整跑通 `nginx-module-builder`（推荐）
 
-1. 在独立构建服务仓库（例如 `local-module-repos/nginx-module-builder`）一键初始化本地测试密钥和示例目录：
+#### 步骤 1：初始化本地开发数据与测试密钥
 
-   ```sh
-   make dev-seed
-   ```
+在独立构建服务仓库（例如 `local-module-repos/nginx-module-builder`）执行：
 
-2. 按命令提示导出测试环境变量并启动构建服务（若要同时打开 `/admin/` 控制台，必须设置 32 位以上的 `BUILDER_WEB_KEY`；本地 HTTP 还需 `BUILDER_WEB_DEV_HTTP=1`）：
+```sh
+cd local-module-repos/nginx-module-builder
+make dev-seed
+```
 
-   ```sh
-   export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./.dev/keys/root/trust.pub)"
-   export BUILDER_WEB_KEY="$(cat ./.dev/keys/web.key)"
-   export BUILDER_WEB_DEV_HTTP=1
-   make dev
-   ```
+该命令会自动生成 `./.dev/keys/`（包含 `root/trust.pub`、`catalog/`、`build/signing.key` 以及 `/admin/` 登录密钥 `./.dev/keys/web.key`），并将已签名的测试授权清单和示例目录写入 `./.dev/data/store.db`。重复执行幂等，不会覆盖已有密钥。
 
-   打开 `http://127.0.0.1:8080/admin/`，输入 `./.dev/keys/web.key` 的内容即可登录控制台。
+#### 步骤 2：启动构建服务三进程（3 个终端）
 
-3. 在主仓库启动 `module_dev` Agent 指向本地构建服务（测试源使用 `/var/lib/nxpanel-nginx-modules-test/`，与正式环境隔离）：
+> 若只想预览目录和管理台 UI，只需启动终端 1；要完成「构建适配器镜像 → 真实编译 `.so` → 签名交付」，需同时启动终端 1、2、3（且本机已运行 Docker）。
 
-   ```sh
-   NXPANEL_MODULE_TEST_STORE=http://127.0.0.1:8080 \
-   NXPANEL_MODULE_TEST_ROOT_KEY="$(cat local-module-repos/nginx-module-builder/.dev/keys/root/trust.pub)" \
-   make run-agent BUILD_TAGS=module_dev
-   ```
+**终端 1 — API 与 `/admin/` 控制台：**
 
-4. 启动 API（`make run-api`）并打开面板 **Nginx 管理 → 模块管理**，即可完整联调目录刷新、版本选择、预检和构建服务状态。
+```sh
+cd local-module-repos/nginx-module-builder
+export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./.dev/keys/root/trust.pub)"
+export BUILDER_WEB_KEY="$(cat ./.dev/keys/web.key)"
+export BUILDER_WEB_DEV_HTTP=1
+make dev
+```
+
+> 本地 HTTP 调试必须设置 `BUILDER_WEB_KEY`（32–256 字节无空白）和 `BUILDER_WEB_DEV_HTTP=1`；未设置 `BUILDER_WEB_KEY` 时 `/admin/` 路由默认关闭并返回 404。
+
+**终端 2 — Worker（负责构建运行时适配器镜像和编译 `.so`，需本机 Docker）：**
+
+```sh
+cd local-module-repos/nginx-module-builder
+mkdir -p ./.dev/work ./.dev/staging
+export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./.dev/keys/root/trust.pub)"
+export BUILDER_WORK="$PWD/.dev/work"
+export BUILDER_STAGING="$PWD/.dev/staging"
+make dev ROLE=worker
+```
+
+> `BUILDER_WORK` 必须是宿主机与 Docker 看到的同一绝对路径；Worker 默认开启适配器镜像构建（`BUILDER_MANAGE_ADAPTERS=1`）。
+
+**终端 3 — Signer（负责校验 ELF 符号并用 `build` 私钥签发 `.so`）：**
+
+```sh
+cd local-module-repos/nginx-module-builder
+export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./.dev/keys/root/trust.pub)"
+export BUILDER_STAGING="$PWD/.dev/staging"
+export BUILDER_SIGNING_KEY_FILE="$PWD/.dev/keys/build/signing.key"
+make dev ROLE=signer
+```
+
+#### 步骤 3：在 `/admin/` 准备运行时适配器与模块目录
+
+打开浏览器访问 `http://127.0.0.1:8080/admin/`，输入 `cat ./.dev/keys/web.key` 的内容登录：
+
+1. **配置运行时适配器（`运行时适配器` 页签）**：
+   - 可点击 **「一键导入常用 Ubuntu / Debian 预设」**，或手动新增匹配当前测试机系统（如 `ubuntu:24.04` / `debian:12` + `nginx` / `openresty` + 本机架构）的适配器。
+   - 对托管 APT 适配器点击 **「构建并启用」**，等待终端 2 的 Worker 拉取基础镜像、校验官方软件源并完成构建（状态变为「已就绪」）。
+2. **可选：同步真实模块源码并发布（`模块目录与发布` 页签）**：
+   - 编辑模块仓库地址后点击 **「手动同步」**（自动跳过不含根目录 `config` 的历史非源码 Release），再点击 **「准备发布（冻结草稿）」** → 本地运行提示的一行签名命令 → 粘贴单行签名发布。
+
+#### 步骤 4：启动 NxPanel 测试 Agent 与 API 并端到端验收
+
+回到主仓库启动 `module_dev` Agent（**无需任何构建令牌**；测试源隔离在 `/var/lib/nxpanel-nginx-modules-test/`）：
+
+```sh
+export NXPANEL_MODULE_TEST_STORE='http://127.0.0.1:8080'
+export NXPANEL_MODULE_TEST_ROOT_KEY="$(cat local-module-repos/nginx-module-builder/.dev/keys/root/trust.pub)"
+make run-agent BUILD_TAGS=module_dev
+```
+
+另开终端启动后端 API（`make run-api`）和前端（或已构建静态资源），打开面板 **Nginx 管理 → 模块管理**（`/nginx?tab=modules`）：
+
+1. 点击 **刷新在线目录** → 选择模块（如 GeoIP2）→ 选择版本 → 预检若提示「需构建」或「需适配后构建」，直接点击 **「申请构建」**，状态变为 **「等待管理员审核」**。
+2. 切回 `http://127.0.0.1:8080/admin/?tab=builds`，在 **「待管理员审核的构建申请」** 看到该客户机的系统/架构/Nginx 版本/包版本与申请次数，确认对应适配器就绪后点击 **「允许构建」**。
+3. Worker 编译试载、Signer 签名完成后，面板自动刷新为 **「可确认安装」**，点击 **「确认安装」** 即可完成验签、依赖检查与平滑重载。
 
 ### 方式 2：Docker 静态测试 Fixture 联调
 
@@ -57,8 +108,9 @@ bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-f
 
 ## 官方发布
 
-1. **模块源码仓库**（如 `NxPanel-NginxModel-GeoIP2`）：完全独立，**不绑定 NxPanel 主仓库 commit hash，不需要模块私钥或安装脚本**。运行工作流 **Publish GeoIP2 source release**（或直接发布带 `config` 的标准 GitHub Release）即可产出纯源码归档。
+1. **模块源码仓库**（如 `NxPanel-NginxModel-GeoIP2`）：完全独立，**不绑定 NxPanel 主仓库 commit hash，不需要模块私钥或安装脚本**。运行工作流 **Publish GeoIP2 source release**（或直接发布根目录包含 `config` 的标准 Nginx 模块源码 Release）即可产出纯源码归档。
 2. **构建服务控制台（`/admin/`）**：
-   - 在模块列表中添加或编辑模块，填写 GitHub URL、Nginx 符号及可选的声明式运行库依赖。
-   - 点击 **「手动同步」** 拉取新版本源码归档（零后台定时轮询）。
+   - 在 **「模块目录与发布」** 页签自由增删改查模块列表，填写 GitHub URL、Nginx 符号及可选的声明式运行库依赖。
+   - 点击 **「手动同步」** 拉取新版本源码归档（零后台定时轮询；历史非源码格式 Release 会自动跳过并提示）。
    - 点击 **「准备发布（冻结草稿）」** → 在本地终端运行控制台给出的一行 `nxpanel-trust -sign-catalog` 命令核对内容并生成单行签名 → 粘贴回网页点击 **「验签并发布」**。
+   - 在 **「构建审批与任务」** 页签审核用户提交的按需构建申请；遇到尚未支持的系统组合时，先在 **「运行时适配器」** 页签新增并启用适配器，再点击 **「允许构建」**。

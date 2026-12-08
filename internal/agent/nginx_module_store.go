@@ -28,7 +28,7 @@ func officialModuleSource() moduleSource {
 	if err != nil || address.Scheme != "https" || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.ForceQuery || address.Fragment != "" || address.RawPath != "" || address.Path != "" && address.Path != "/" {
 		return moduleSource{err: fmt.Errorf("模块服务地址必须是 HTTPS 源站地址")}
 	}
-	return moduleSource{base: strings.TrimSuffix(address.String(), "/") + nginxmodule.StorePath, buildToken: os.Getenv("NXPANEL_MODULE_BUILD_TOKEN")}
+	return moduleSource{base: strings.TrimSuffix(address.String(), "/") + nginxmodule.StorePath}
 }
 
 func observedBuildRequest(ctx context.Context, instance moduleRuntime, target nginxmodule.Target, module nginxmodule.CatalogModule, release nginxmodule.CatalogRelease) nginxmodule.BuildRequest {
@@ -81,9 +81,6 @@ func (source moduleSource) buildStatus(ctx context.Context, request nginxmodule.
 	method, endpoint := http.MethodPost, "builds/lookup"
 	if submit {
 		endpoint = "builds"
-		if source.buildToken == "" {
-			return status, fmt.Errorf("此面板没有构建令牌")
-		}
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -94,9 +91,6 @@ func (source moduleSource) buildStatus(ctx context.Context, request nginxmodule.
 		return status, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if submit {
-		req.Header.Set("Authorization", "Bearer "+source.buildToken)
-	}
 	resp, err := moduleCatalogClient.Do(req)
 	if err != nil {
 		return status, fmt.Errorf("模块构建服务不可用")
@@ -110,11 +104,11 @@ func (source moduleSource) buildStatus(ctx context.Context, request nginxmodule.
 		return status, fmt.Errorf("模块构建状态响应无效")
 	}
 	switch status.State {
-	case "missing", "queued", "building", "ready", "failed", "unsupported":
+	case "missing", "pending_approval", "queued", "building", "ready", "failed", "unsupported":
 	default:
 		return status, fmt.Errorf("模块构建状态未知")
 	}
-	status.CanSubmit = (status.State == "missing" || status.State == "failed") && source.buildToken != ""
+	status.CanSubmit = status.State == "missing" || status.State == "failed" || status.State == "unsupported"
 	return status, nil
 }
 

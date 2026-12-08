@@ -46,13 +46,12 @@ type moduleFeedSnapshot struct {
 }
 
 type moduleSource struct {
-	test       bool
-	fixture    bool
-	base       string
-	rootKey    string
-	keys       map[string]ed25519.PublicKey
-	err        error
-	buildToken string
+	test    bool
+	fixture bool
+	base    string
+	rootKey string
+	keys    map[string]ed25519.PublicKey
+	err     error
 }
 
 func (source moduleSource) effectiveRootKey() string {

@@ -16,7 +16,7 @@ import (
 
 func configuredModuleSource() moduleSource {
 	if os.Getenv("NXPANEL_MODULE_TEST_STORE") != "" || os.Getenv("NXPANEL_MODULE_TEST_ROOT_KEY") != "" {
-		return parseTestStoreSource(os.Getenv("NXPANEL_MODULE_TEST_STORE"), os.Getenv("NXPANEL_MODULE_TEST_ROOT_KEY"), os.Getenv("NXPANEL_MODULE_BUILD_TOKEN"), inModuleContainer())
+		return parseTestStoreSource(os.Getenv("NXPANEL_MODULE_TEST_STORE"), os.Getenv("NXPANEL_MODULE_TEST_ROOT_KEY"), inModuleContainer())
 	}
 	if os.Getenv("NXPANEL_MODULE_TEST_FEED") != "" || os.Getenv("NXPANEL_MODULE_TEST_KEYS") != "" {
 		return parseModuleSource(os.Getenv("NXPANEL_MODULE_TEST_FEED"), os.Getenv("NXPANEL_MODULE_TEST_KEYS"), inModuleContainer())
@@ -41,11 +41,11 @@ func validTestHost(address *url.URL, container bool) error {
 	return nil
 }
 
-func parseTestStoreSource(storeURL, rootKey, buildToken string, container bool) moduleSource {
+func parseTestStoreSource(storeURL, rootKey string, container bool) moduleSource {
 	if storeURL == "" && rootKey == "" {
 		return moduleSource{}
 	}
-	source := moduleSource{test: true, buildToken: buildToken}
+	source := moduleSource{test: true}
 	if storeURL == "" || rootKey == "" {
 		source.err = fmt.Errorf("本地模块服务测试须同时配置 NXPANEL_MODULE_TEST_STORE 和 NXPANEL_MODULE_TEST_ROOT_KEY")
 		return source

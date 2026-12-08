@@ -117,7 +117,7 @@ export interface NginxModulePreflight {
 }
 
 export interface NginxModuleBuild {
-  state: 'missing' | 'queued' | 'building' | 'ready' | 'failed' | 'unsupported'
+  state: 'missing' | 'pending_approval' | 'queued' | 'building' | 'ready' | 'failed' | 'unsupported'
   message?: string
   can_submit?: boolean
 }

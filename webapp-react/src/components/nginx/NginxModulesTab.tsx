@@ -135,7 +135,7 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
   })
   const build = useMutation({ mutationFn: (version: string) => requestNginxModuleBuild(module.id, version), onSuccess: () => { void preflight.refetch() } })
   const buildStatus = preflight.data?.build
-  const buildLabels = { missing: '需构建', queued: '构建排队中', building: '构建中', ready: '已构建', failed: '构建失败', unsupported: '不支持构建' }
+  const buildLabels = { missing: '需构建', pending_approval: '等待管理员审核', queued: '构建排队中', building: '构建中', ready: '已构建', failed: '构建失败', unsupported: '需适配后构建' }
   const confirmation = preflight.data?.confirmation
   return (
     <Modal opened title={`安装 ${module.name}`} onClose={onClose} closeOnClickOutside={!submitting} closeOnEscape={!submitting} withCloseButton={!submitting}>

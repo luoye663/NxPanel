@@ -47,11 +47,11 @@ func TestDevelopmentModuleSourceConstraints(t *testing.T) {
 	}
 
 	// Local builder store test mode
-	store := parseTestStoreSource("http://127.0.0.1:8080", key, "tok", false)
-	if !store.test || store.fixture || store.err != nil || store.base != "http://127.0.0.1:8080/v1/" || store.rootKey != key || store.buildToken != "tok" {
+	store := parseTestStoreSource("http://127.0.0.1:8080", key, false)
+	if !store.test || store.fixture || store.err != nil || store.base != "http://127.0.0.1:8080/v1/" || store.rootKey != key {
 		t.Fatalf("unexpected test store source: %+v", store)
 	}
-	if bad := parseTestStoreSource("http://example.com:8080", key, "", false); bad.err == nil {
+	if bad := parseTestStoreSource("http://example.com:8080", key, false); bad.err == nil {
 		t.Fatal("accepted non-loopback test store")
 	}
 }

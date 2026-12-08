@@ -207,3 +207,48 @@ func TestModuleReleasePaginationFromCatalog(t *testing.T) {
 		t.Fatalf("unexpected page 2: %+v", page2)
 	}
 }
+
+func TestModuleBuildStatusTokenlessAndPendingApproval(t *testing.T) {
+	oldClient := moduleCatalogClient
+	t.Cleanup(func() { moduleCatalogClient = oldClient })
+	states := []struct {
+		state     string
+		canSubmit bool
+	}{
+		{"missing", true},
+		{"failed", true},
+		{"unsupported", true},
+		{"pending_approval", false},
+		{"queued", false},
+		{"building", false},
+		{"ready", false},
+	}
+	req := nginxmodule.BuildRequest{
+		ID:           nginxmodule.GeoIP2,
+		Tag:          "v3.4.1",
+		SourceSHA256: strings.Repeat("a", 64),
+		Target: nginxmodule.Target{
+			OS: "ubuntu:24.04", Arch: "amd64", Runtime: "nginx",
+			RuntimeVersion: "1.30.7", BinarySHA256: strings.Repeat("b", 64),
+		},
+	}
+	source := moduleSource{base: "https://modules.example/v1/"}
+	for _, tc := range states {
+		var gotAuth string
+		moduleCatalogClient = &http.Client{Transport: moduleTestTransport(func(r *http.Request) (*http.Response, error) {
+			gotAuth = r.Header.Get("Authorization")
+			body := fmt.Sprintf(`{"state":%q,"message":"ok"}`, tc.state)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		})}
+		status, err := source.buildStatus(t.Context(), req, "build-1:dummy", false)
+		if err != nil {
+			t.Fatalf("state=%s lookup err=%v", tc.state, err)
+		}
+		if gotAuth != "" {
+			t.Fatalf("state=%s unexpected Authorization header %q", tc.state, gotAuth)
+		}
+		if status.State != tc.state || status.CanSubmit != tc.canSubmit {
+			t.Fatalf("state=%s got %+v, want CanSubmit=%v", tc.state, status, tc.canSubmit)
+		}
+	}
+}
