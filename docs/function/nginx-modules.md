@@ -20,12 +20,16 @@ NxPanel 采用**声明式安装 + 角色三权分离**架构：
    make dev-seed
    ```
 
-2. 按命令提示导出测试 `NXPANEL_ROOT_PUBLIC_KEY` 并启动构建服务：
+2. 按命令提示导出测试环境变量并启动构建服务（若要同时打开 `/admin/` 控制台，必须设置 32 位以上的 `BUILDER_WEB_KEY`；本地 HTTP 还需 `BUILDER_WEB_DEV_HTTP=1`）：
 
    ```sh
    export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./.dev/keys/root/trust.pub)"
+   export BUILDER_WEB_KEY="$(cat ./.dev/keys/web.key)"
+   export BUILDER_WEB_DEV_HTTP=1
    make dev
    ```
+
+   打开 `http://127.0.0.1:8080/admin/`，输入 `./.dev/keys/web.key` 的内容即可登录控制台。
 
 3. 在主仓库启动 `module_dev` Agent 指向本地构建服务（测试源使用 `/var/lib/nxpanel-nginx-modules-test/`，与正式环境隔离）：
 
