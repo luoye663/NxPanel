@@ -148,11 +148,15 @@ bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-f
    - 将 `./keys/module-build/signing.key` 通过 `./deploy.sh --signing-key` 交给构建服务 `signer` 容器。
    - 登录构建服务 `/admin/?tab=trust`，点击 **「更新根签授权清单」**，粘贴 `./keys/trust-signed/trust.json` 与 `trust.sig` 验签生效。
 
+> **离线签发 `trust.json` 与控制台「更新根签授权清单」的关系**：这两步是同一份授权清单的上下游——第 2 步在**离线设备**用 `root` 根私钥签发产出 `trust.json` + `trust.sig`，第 3 步在构建服务 `/admin/?tab=trust` 点击 **「更新根签授权清单」** 粘贴导入，构建服务用内置的根公钥验签入库并通过 `/v1/trust.json` 对外分发。
+> - **需要执行这两步的时机**：首次生产部署、授权到期续期（默认 180 天）或轮换/撤销 `catalog`/`build` 角色私钥（递增 `sequence` 重签后再粘贴覆盖）。
+> - **不需要执行的时机**：日常新增/修改模块或同步版本（只需在 `/admin/?tab=modules` 用 `catalog` 私钥发布目录）；本地 `make dev-seed` 联调时工具已自动签好并导入测试版 `trust.json`。
+
 ## 官方发布
 
 1. **模块源码仓库**（如 `NxPanel-NginxModel-GeoIP2`）：完全独立，**不绑定 NxPanel 主仓库 commit hash，不需要模块私钥或安装脚本**。运行工作流 **Publish GeoIP2 source release**（或直接发布根目录包含 `config` 的标准 Nginx 模块源码 Release）即可产出纯源码归档。
 2. **构建服务控制台（`/admin/`）**：
    - 在 **「模块目录与发布」** 页签自由增删改查模块列表，填写 GitHub URL、Nginx 符号及可选的声明式运行库依赖。
    - 点击 **「手动同步」** 拉取新版本源码归档（零后台定时轮询；历史非源码格式 Release 会自动跳过并提示）。
-   - 点击 **「准备发布（冻结草稿）」** → 在本地终端运行控制台给出的一行 `nxpanel-trust -sign-catalog` 命令核对内容并生成单行签名 → 粘贴回网页点击 **「验签并发布」**。
+   - 点击 **「准备发布（冻结草稿）」** → 可直接在网页输入 `catalog` 私钥通过浏览器原生 Web Crypto `Ed25519` 本地生成单行签名（私钥绝不上传服务器，签完立即清零缓冲并清空输入框），或在本地终端运行一行 `nxpanel-trust -sign-catalog` 命令核对内容并生成单行签名 → 点击 **「验签并发布」**。
    - 在 **「构建审批与任务」** 页签审核用户提交的按需构建申请；遇到尚未支持的系统组合时，先在 **「运行时适配器」** 页签新增并启用适配器，再点击 **「允许构建」**。
