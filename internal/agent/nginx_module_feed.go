@@ -23,35 +23,43 @@ const moduleStateDir = "/var/lib/nxpanel-nginx-modules"
 const moduleTestStateDir = moduleStateDir + "-test"
 
 type moduleFeed struct {
-	entries  []nginxmodule.IndexEntry
-	floor    nginxmodule.Floor
-	policy   trust.Policy
-	fetched  time.Time
-	failedAt time.Time
-	fetchErr error
+	catalog      nginxmodule.Catalog
+	catalogFloor nginxmodule.Floor
+	policy       trust.Policy
+	trustFloor   trust.Floor
+	fetched      time.Time
+	failedAt     time.Time
+	fetchErr     error
 }
 
-func (feed moduleFeed) entry(id string) (nginxmodule.IndexEntry, bool) {
-	for _, entry := range feed.entries {
-		if entry.ID == id {
-			return entry, true
-		}
-	}
-	return nginxmodule.IndexEntry{}, false
+func (feed moduleFeed) module(id string) (nginxmodule.CatalogModule, bool) {
+	return feed.catalog.Module(id)
 }
 
-type moduleIndexSnapshot struct {
-	Index     []byte            `json:"index"`
-	Signature []byte            `json:"signature"`
-	Floor     nginxmodule.Floor `json:"floor"`
+type moduleFeedSnapshot struct {
+	Trust        []byte            `json:"trust,omitempty"`
+	TrustSig     []byte            `json:"trust_sig,omitempty"`
+	TrustFloor   trust.Floor       `json:"trust_floor,omitempty"`
+	Catalog      []byte            `json:"catalog"`
+	CatalogSig   []byte            `json:"catalog_sig"`
+	CatalogFloor nginxmodule.Floor `json:"catalog_floor"`
 }
 
 type moduleSource struct {
 	test       bool
+	fixture    bool
 	base       string
+	rootKey    string
 	keys       map[string]ed25519.PublicKey
 	err        error
 	buildToken string
+}
+
+func (source moduleSource) effectiveRootKey() string {
+	if source.rootKey != "" {
+		return source.rootKey
+	}
+	return trust.RootPublicKey
 }
 
 func (source moduleSource) stateDir() string {
@@ -61,19 +69,14 @@ func (source moduleSource) stateDir() string {
 	return moduleStateDir
 }
 
-func (source moduleSource) fetch(ctx context.Context, name string, limit int64, releases ...nginxmodule.Release) ([]byte, error) {
+func (source moduleSource) fetch(ctx context.Context, name string, limit int64) ([]byte, error) {
 	if source.err != nil {
 		return nil, source.err
 	}
 	if source.base == "" {
 		return nil, fmt.Errorf("未配置官方模块服务地址")
 	}
-	address := source.base + name
-	if len(releases) == 1 {
-		release := releases[0]
-		address = source.base + "repos/" + release.Repository + "/releases/download/" + release.Tag + "/" + name
-	}
-	return fetchModuleResource(ctx, moduleCatalogClient, address, "模块服务", limit)
+	return fetchModuleResource(ctx, moduleCatalogClient, source.base+name, "模块服务", limit)
 }
 
 var errModuleResourceNotFound = errors.New("模块资源不存在（HTTP 404）")
@@ -178,11 +181,13 @@ func (s *Server) loadModuleFeed(ctx context.Context, fresh bool) (_ moduleFeed, 
 	if source.err != nil {
 		return moduleFeed{}, source.err
 	}
+	now := time.Now()
 	if !fresh && s.moduleFeed.fetchErr != nil && time.Since(s.moduleFeed.failedAt) < 10*time.Second {
 		return moduleFeed{}, s.moduleFeed.fetchErr
 	}
 	if !fresh && s.moduleFeed.fetchErr == nil && time.Since(s.moduleFeed.fetched) < 2*time.Minute &&
-		(source.test || s.moduleFeed.policy.RequireCurrent(time.Now()) == nil) {
+		s.moduleFeed.catalog.RequireCurrent(now) == nil &&
+		(source.fixture || s.moduleFeed.policy.RequireCurrent(now) == nil) {
 		return s.moduleFeed, nil
 	}
 	defer func() {
@@ -197,33 +202,47 @@ func (s *Server) loadModuleFeed(ctx context.Context, fresh bool) (_ moduleFeed, 
 	if err != nil && !os.IsNotExist(err) {
 		return moduleFeed{}, err
 	}
-	name, sigName, limit, sigLimit := trust.Name, trust.Signature, int64(trust.MaxPolicy), int64(trust.MaxSig)
-	if source.test {
-		name, sigName, limit, sigLimit = nginxmodule.IndexName, nginxmodule.IndexSigName, nginxmodule.MaxEnvelope, nginxmodule.MaxEnvelope
+	var snapshot moduleFeedSnapshot
+	if !source.fixture {
+		trustRaw, err := source.fetch(ctx, trust.Name, trust.MaxPolicy)
+		if err != nil {
+			return moduleFeed{}, err
+		}
+		trustSig, err := source.fetch(ctx, trust.Signature, trust.MaxSig)
+		if err != nil {
+			return moduleFeed{}, err
+		}
+		snapshot.Trust, snapshot.TrustSig = trustRaw, trustSig
 	}
-	raw, err := source.fetch(ctx, name, limit)
+	catalogRaw, err := source.fetch(ctx, nginxmodule.CatalogName, nginxmodule.MaxCatalog)
 	if err != nil {
 		return moduleFeed{}, err
 	}
-	signature, err := source.fetch(ctx, sigName, sigLimit)
+	catalogSig, err := source.fetch(ctx, nginxmodule.CatalogSigName, nginxmodule.MaxSig)
 	if err != nil {
 		return moduleFeed{}, err
 	}
-	snapshot := moduleIndexSnapshot{Index: raw, Signature: signature}
-	feed, err := source.verifyIndex(snapshot, previous.Floor)
+	snapshot.Catalog, snapshot.CatalogSig = catalogRaw, catalogSig
+
+	feed, err := source.verifySnapshot(snapshot, previous.TrustFloor, previous.CatalogFloor, now)
 	if err != nil {
 		return moduleFeed{}, err
 	}
-	snapshot.Floor = feed.floor
-	if previous.Floor != feed.floor || !bytes.Equal(previous.Signature, snapshot.Signature) {
+	snapshot.TrustFloor = feed.trustFloor
+	snapshot.CatalogFloor = feed.catalogFloor
+	if previous.TrustFloor != feed.trustFloor || previous.CatalogFloor != feed.catalogFloor ||
+		!bytes.Equal(previous.TrustSig, snapshot.TrustSig) || !bytes.Equal(previous.CatalogSig, snapshot.CatalogSig) {
 		if err := writeModuleState(source.indexStatePath(), snapshot); err != nil {
 			return moduleFeed{}, err
 		}
 	}
-	if !source.test {
-		if err := feed.policy.RequireCurrent(time.Now()); err != nil {
+	if !source.fixture {
+		if err := feed.policy.RequireCurrent(now); err != nil {
 			return moduleFeed{}, err
 		}
+	}
+	if err := feed.catalog.RequireCurrent(now); err != nil {
+		return moduleFeed{}, err
 	}
 	feed.fetched = time.Now()
 	s.moduleFeed = feed
@@ -231,9 +250,9 @@ func (s *Server) loadModuleFeed(ctx context.Context, fresh bool) (_ moduleFeed, 
 }
 
 func (source moduleSource) indexStatePath() string {
-	name := "trust-snapshot.json"
-	if source.test {
-		name = "index-snapshot.json"
+	name := "catalog-snapshot.json"
+	if source.fixture {
+		name = "fixture-catalog-snapshot.json"
 	}
 	return filepath.Join(source.stateDir(), name)
 }
@@ -243,32 +262,49 @@ func (source moduleSource) savedIndex() (moduleFeed, error) {
 	if err != nil {
 		return moduleFeed{}, err
 	}
-	return source.verifyIndex(snapshot, snapshot.Floor)
+	return source.verifySnapshot(snapshot, snapshot.TrustFloor, snapshot.CatalogFloor, time.Now())
 }
 
-func (source moduleSource) readIndexSnapshot() (moduleIndexSnapshot, error) {
-	var snapshot moduleIndexSnapshot
+func (source moduleSource) readIndexSnapshot() (moduleFeedSnapshot, error) {
+	var snapshot moduleFeedSnapshot
 	if err := modulePrivateDir(source.stateDir(), false); err != nil {
 		return snapshot, err
 	}
-	if err := readModuleState(source.indexStatePath(), 4*nginxmodule.MaxEnvelope, &snapshot); err != nil {
+	limit := int64(2 * (trust.MaxPolicy + trust.MaxSig + nginxmodule.MaxCatalog + nginxmodule.MaxSig))
+	if err := readModuleState(source.indexStatePath(), limit, &snapshot); err != nil {
 		return snapshot, err
 	}
-	verified, err := source.verifyIndex(snapshot, snapshot.Floor)
-	if err != nil || verified.floor != snapshot.Floor {
-		return snapshot, fmt.Errorf("本地模块索引版本记录不可核验")
+	verified, err := source.verifySnapshot(snapshot, snapshot.TrustFloor, snapshot.CatalogFloor, time.Now())
+	if err != nil || verified.trustFloor != snapshot.TrustFloor || verified.catalogFloor != snapshot.CatalogFloor {
+		return snapshot, fmt.Errorf("本地模块目录版本记录不可核验")
 	}
 	return snapshot, nil
 }
 
-func (source moduleSource) verifyIndex(snapshot moduleIndexSnapshot, floor nginxmodule.Floor) (moduleFeed, error) {
-	if source.test {
-		entries, next, err := nginxmodule.VerifyIndex(snapshot.Index, snapshot.Signature, source.keys, nil, floor, true)
-		return moduleFeed{entries: entries, floor: next}, err
+func (source moduleSource) verifySnapshot(snapshot moduleFeedSnapshot, trustFloor trust.Floor, catalogFloor nginxmodule.Floor, now time.Time) (moduleFeed, error) {
+	if source.fixture {
+		catalog, nextCatalog, err := nginxmodule.VerifyCatalog(snapshot.Catalog, snapshot.CatalogSig, source.keys, catalogFloor, now, true)
+		return moduleFeed{catalog: catalog, catalogFloor: nextCatalog}, err
 	}
-	signed := trust.Signed{Policy: snapshot.Index, Signature: snapshot.Signature}
-	policy, next, err := signed.Verify(trust.RootPublicKey, trust.Floor(floor), time.Now())
-	return moduleFeed{entries: nginxmodule.PolicyEntries(policy), floor: nginxmodule.Floor(next), policy: policy}, err
+	signed := trust.Signed{Policy: snapshot.Trust, Signature: snapshot.TrustSig}
+	policy, nextTrust, err := signed.Verify(source.effectiveRootKey(), trustFloor, now)
+	if err != nil {
+		return moduleFeed{}, err
+	}
+	catalogKeys, err := trust.Keys(policy.Catalog)
+	if err != nil || len(catalogKeys) == 0 {
+		return moduleFeed{}, fmt.Errorf("授权清单未配置模块目录签名公钥")
+	}
+	catalog, nextCatalog, err := nginxmodule.VerifyCatalog(snapshot.Catalog, snapshot.CatalogSig, catalogKeys, catalogFloor, now, false)
+	if err != nil {
+		return moduleFeed{}, err
+	}
+	return moduleFeed{
+		catalog:      catalog,
+		catalogFloor: nextCatalog,
+		policy:       policy,
+		trustFloor:   nextTrust,
+	}, nil
 }
 
 func moduleAssetMatches(body []byte, asset nginxmodule.Asset) bool {

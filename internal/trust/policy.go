@@ -12,29 +12,22 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
 const (
-	Path       = "catalog/trust/"
-	Name       = "trust.json"
-	Signature  = "trust.sig"
-	MaxPolicy  = 128 << 10
-	MaxSig     = 512
-	MaxModules = 32
-	Lifetime   = 180 * 24 * time.Hour
-	purpose    = "nxpanel-trust-policy/v1\x00"
+	Path      = "catalog/trust/"
+	Name      = "trust.json"
+	Signature = "trust.sig"
+	MaxPolicy = 128 << 10
+	MaxSig    = 512
+	Lifetime  = 180 * 24 * time.Hour
+	purpose   = "nxpanel-trust-policy/v1\x00"
 )
 
 var RootPublicKey string
 
-var (
-	keyIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
-	moduleID     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
-	symbol       = regexp.MustCompile(`^ngx_[a-zA-Z0-9_]{1,100}_module$`)
-	repository   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
-)
+var keyIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 
 type Signed struct {
 	Policy    []byte `json:"policy"`
@@ -52,17 +45,8 @@ type Policy struct {
 	IssuedAt  time.Time `json:"issued_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Update    string    `json:"update_keys"`
+	Catalog   string    `json:"catalog_keys"`
 	Build     string    `json:"build_keys"`
-	Modules   []Module  `json:"modules"`
-}
-
-type Module struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Repository  string `json:"repository"`
-	Symbol      string `json:"symbol"`
-	Keys        string `json:"keys"`
 }
 
 func Keys(value string) (map[string]ed25519.PublicKey, error) {
@@ -172,15 +156,6 @@ func (policy Policy) RequireCurrent(now time.Time) error {
 	return nil
 }
 
-func (policy Policy) Module(id string) (Module, bool) {
-	for _, module := range policy.Modules {
-		if module.ID == id {
-			return module, true
-		}
-	}
-	return Module{}, false
-}
-
 func decodePolicy(raw []byte) (Policy, error) {
 	var policy Policy
 	if !utf8.Valid(raw) || !uniqueJSON(json.NewDecoder(bytes.NewReader(raw)), 0) {
@@ -200,13 +175,13 @@ func validate(raw []byte, root ed25519.PublicKey) (Policy, error) {
 		return Policy{}, err
 	}
 	if policy.Version != 1 || policy.Sequence == 0 ||
-		policy.IssuedAt.IsZero() || !policy.ExpiresAt.After(policy.IssuedAt) || policy.ExpiresAt.Sub(policy.IssuedAt) > Lifetime || policy.Modules == nil || len(policy.Modules) > MaxModules {
+		policy.IssuedAt.IsZero() || !policy.ExpiresAt.After(policy.IssuedAt) || policy.ExpiresAt.Sub(policy.IssuedAt) > Lifetime {
 		return Policy{}, errors.New("invalid NxPanel trust policy")
 	}
 	seenKeys := map[string]bool{string(root): true}
-	addKeys := func(value string, required bool) bool {
+	addKeys := func(value string) bool {
 		keys, err := Keys(value)
-		if err != nil || required && len(keys) == 0 {
+		if err != nil {
 			return false
 		}
 		for _, key := range keys {
@@ -217,26 +192,10 @@ func validate(raw []byte, root ed25519.PublicKey) (Policy, error) {
 		}
 		return true
 	}
-	if !addKeys(policy.Update, false) || !addKeys(policy.Build, false) {
-		return Policy{}, errors.New("invalid or reused update or build key")
-	}
-	ids, repos, symbols := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, module := range policy.Modules {
-		repo := strings.ToLower(module.Repository)
-		if !moduleID.MatchString(module.ID) || !repository.MatchString(module.Repository) || !symbol.MatchString(module.Symbol) ||
-			(module.ID == "geoip2") != (module.Symbol == "ngx_http_geoip2_module") || !validText(module.Name, 128) || !validText(module.Description, 768) ||
-			ids[module.ID] || repos[repo] || symbols[module.Symbol] || !addKeys(module.Keys, true) {
-			return Policy{}, fmt.Errorf("invalid or duplicate module authorization: %q", module.ID)
-		}
-		ids[module.ID], repos[repo], symbols[module.Symbol] = true, true, true
+	if !addKeys(policy.Update) || !addKeys(policy.Catalog) || !addKeys(policy.Build) {
+		return Policy{}, errors.New("invalid or reused update, catalog, or build key")
 	}
 	return policy, nil
-}
-
-func validText(value string, limit int) bool {
-	return value != "" && strings.TrimSpace(value) == value && len(value) <= limit && strings.IndexFunc(value, func(char rune) bool {
-		return unicode.IsControl(char) || unicode.Is(unicode.Cf, char)
-	}) == -1
 }
 
 func uniqueJSON(decoder *json.Decoder, depth int) bool {

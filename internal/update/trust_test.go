@@ -38,7 +38,7 @@ func TestUpdaterRechecksStagedSignatureAfterRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	policy := trust.Policy{Version: 1, Sequence: 1, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour), Update: "release:" + base64.StdEncoding.EncodeToString(updatePublic), Build: "builder:" + base64.StdEncoding.EncodeToString(buildPublic), Modules: []trust.Module{}}
+	policy := trust.Policy{Version: 1, Sequence: 1, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour), Update: "release:" + base64.StdEncoding.EncodeToString(updatePublic), Build: "builder:" + base64.StdEncoding.EncodeToString(buildPublic)}
 	sign := func() trust.Signed {
 		t.Helper()
 		raw, err := json.Marshal(policy)

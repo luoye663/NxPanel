@@ -31,8 +31,12 @@ func officialModuleSource() moduleSource {
 	return moduleSource{base: strings.TrimSuffix(address.String(), "/") + nginxmodule.StorePath, buildToken: os.Getenv("NXPANEL_MODULE_BUILD_TOKEN")}
 }
 
-func observedBuildRequest(ctx context.Context, instance moduleRuntime, target nginxmodule.Target, manifest nginxmodule.Manifest, raw []byte) nginxmodule.BuildRequest {
-	request := nginxmodule.BuildRequest{ID: manifest.Module.ID, Tag: manifest.Module.Release.Tag, ManifestSHA256: sha256Text(raw), Target: target}
+func observedBuildRequest(ctx context.Context, instance moduleRuntime, target nginxmodule.Target, module nginxmodule.CatalogModule, release nginxmodule.CatalogRelease) nginxmodule.BuildRequest {
+	sourceSHA := ""
+	if release.Source != nil {
+		sourceSHA = release.Source.SHA256
+	}
+	request := nginxmodule.BuildRequest{ID: module.ID, Tag: release.Tag, SourceSHA256: sourceSHA, Target: target}
 	osID, _, _ := strings.Cut(target.OS, ":")
 	var binary string
 	switch target.Runtime {
@@ -71,7 +75,7 @@ func observedBuildRequest(ctx context.Context, instance moduleRuntime, target ng
 
 func (source moduleSource) buildStatus(ctx context.Context, request nginxmodule.BuildRequest, keys string, submit bool) (nginxmodule.BuildStatus, error) {
 	var status nginxmodule.BuildStatus
-	if source.test || source.base == "" || !request.Valid() || keys == "" {
+	if source.fixture || source.base == "" || !request.Valid() || keys == "" {
 		return nginxmodule.BuildStatus{State: "unsupported", Message: "当前 Agent 未配置可信的按需构建服务"}, nil
 	}
 	method, endpoint := http.MethodPost, "builds/lookup"
@@ -114,7 +118,7 @@ func (source moduleSource) buildStatus(ctx context.Context, request nginxmodule.
 	return status, nil
 }
 
-func (source moduleSource) getBuild(ctx context.Context, request nginxmodule.BuildRequest, manifest nginxmodule.Manifest, raw []byte, keys string) (nginxmodule.BuildResult, nginxmodule.SignedBuild, error) {
+func (source moduleSource) getBuild(ctx context.Context, request nginxmodule.BuildRequest, module nginxmodule.CatalogModule, release nginxmodule.CatalogRelease, keys string) (nginxmodule.BuildResult, nginxmodule.SignedBuild, error) {
 	var result nginxmodule.BuildResult
 	var signed nginxmodule.SignedBuild
 	data, err := source.fetch(ctx, "builds/"+request.Key()+"/result", nginxmodule.MaxEnvelope)
@@ -124,7 +128,7 @@ func (source moduleSource) getBuild(ctx context.Context, request nginxmodule.Bui
 	if update.Decode(bytes.NewReader(data), &signed) != nil {
 		return result, signed, fmt.Errorf("构建结果响应无效")
 	}
-	result, err = signed.Verify(manifest, raw, keys)
+	result, err = signed.Verify(module, release, keys)
 	if err == nil && result.Request != request {
 		err = fmt.Errorf("构建结果与请求的运行时不匹配")
 	}

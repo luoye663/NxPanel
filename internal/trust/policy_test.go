@@ -34,11 +34,12 @@ func signTest(t *testing.T, policy Policy, key ed25519.PrivateKey) Signed {
 func TestTrustPolicyRevocationAndRollback(t *testing.T) {
 	now := time.Now()
 	root, private := testKey(t, "root")
-	publisher, publisherPrivate := testKey(t, "module")
-	policy := Policy{Version: 1, Sequence: 7, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), Modules: []Module{{ID: "geoip2", Name: "GeoIP2", Description: "GeoIP2 module", Repository: "example/geoip2", Symbol: "ngx_http_geoip2_module", Keys: publisher}}}
+	catalogKey, catalogPrivate := testKey(t, "catalog-1")
+	buildKey, _ := testKey(t, "build-1")
+	policy := Policy{Version: 1, Sequence: 7, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), Catalog: catalogKey, Build: buildKey}
 	initial := signTest(t, policy, private)
 	verified, floor, err := initial.Verify(root, Floor{}, now)
-	if err != nil || verified.RequireCurrent(now) != nil || floor.Sequence != 7 {
+	if err != nil || verified.RequireCurrent(now) != nil || floor.Sequence != 7 || verified.Catalog != catalogKey {
 		t.Fatalf("trust policy failed verification: %v", err)
 	}
 	if expired, _, err := initial.Verify(root, floor, policy.ExpiresAt); err != nil || expired.RequireCurrent(policy.ExpiresAt) == nil {
@@ -47,7 +48,7 @@ func TestTrustPolicyRevocationAndRollback(t *testing.T) {
 	if _, _, err := initial.Verify(root, Floor{}, policy.IssuedAt.Add(-time.Second)); err == nil {
 		t.Fatal("accepted future policy")
 	}
-	policy.Modules = []Module{}
+	policy.Catalog = ""
 	conflicting := signTest(t, policy, private)
 	if _, _, err := conflicting.Verify(root, floor, now); err == nil {
 		t.Fatal("same sequence accepted with different contents")
@@ -55,14 +56,14 @@ func TestTrustPolicyRevocationAndRollback(t *testing.T) {
 	policy.Sequence++
 	revocation := signTest(t, policy, private)
 	verified, floor, err = revocation.Verify(root, floor, now)
-	if _, ok := verified.Module("geoip2"); err != nil || ok {
-		t.Fatal("revoked publisher remains authorized")
+	if err != nil || verified.Catalog != "" {
+		t.Fatal("revoked catalog key remains authorized")
 	}
 	if _, _, err := initial.Verify(root, floor, now); err == nil {
 		t.Fatal("replayed policy restored a revoked key")
 	}
-	if _, _, err := signTest(t, policy, publisherPrivate).Verify(root, floor, now); err == nil {
-		t.Fatal("publisher could sign a policy")
+	if _, _, err := signTest(t, policy, catalogPrivate).Verify(root, floor, now); err == nil {
+		t.Fatal("catalog key could sign a root policy")
 	}
 	modified := bytes.Replace(revocation.Policy, []byte(`"sequence":8`), []byte(`"sequence":9`), 1)
 	if _, _, err := (Signed{Policy: modified, Signature: revocation.Signature}).Verify(root, floor, now); err == nil {
@@ -72,17 +73,18 @@ func TestTrustPolicyRevocationAndRollback(t *testing.T) {
 
 func TestTrustPolicyRejectsReusedRoleKeys(t *testing.T) {
 	root, private := testKey(t, "root")
-	publisher, _ := testKey(t, "module")
+	catalogKey, _ := testKey(t, "catalog-1")
+	buildKey, _ := testKey(t, "build-1")
 	now := time.Now()
-	policy := Policy{Version: 1, Sequence: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), Modules: []Module{{ID: "geoip2", Name: "GeoIP2", Description: "GeoIP2 module", Repository: "example/geoip2", Symbol: "ngx_http_geoip2_module", Keys: publisher}}}
-	for _, key := range []string{root, publisher, "different-id:" + publisher[len("module:"):]} {
+	policy := Policy{Version: 1, Sequence: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), Catalog: catalogKey, Build: buildKey}
+	for _, key := range []string{root, catalogKey, buildKey, "different-id:" + catalogKey[len("catalog-1:"):]} {
 		policy.Update = key
 		raw, err := json.Marshal(policy)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Sign(raw, private); err == nil {
-			t.Fatal("policy allows reuse of a root or module signing key for updates")
+			t.Fatal("policy allows reuse of a root, catalog, or build signing key for updates")
 		}
 	}
 }
@@ -90,7 +92,7 @@ func TestTrustPolicyRejectsReusedRoleKeys(t *testing.T) {
 func TestDefaultValidityAndAmbiguousPolicy(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	root, private := testKey(t, "root")
-	raw := []byte(`{"version":1,"sequence":1,"update_keys":"","build_keys":"","modules":[]}`)
+	raw := []byte(`{"version":1,"sequence":1,"update_keys":"","catalog_keys":"","build_keys":""}`)
 	body, err := WithDefaultValidity(raw, now)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +105,7 @@ func TestDefaultValidityAndAmbiguousPolicy(t *testing.T) {
 	if err != nil || !policy.IssuedAt.Equal(now) || !policy.ExpiresAt.Equal(now.Add(Lifetime)) {
 		t.Fatalf("wrong defaults: %+v, %v", policy, err)
 	}
-	if _, err := WithDefaultValidity([]byte(`{"version":1,"Sequence":2,"sequence":1,"modules":[]}`), now); err == nil {
+	if _, err := WithDefaultValidity([]byte(`{"version":1,"Sequence":2,"sequence":1}`), now); err == nil {
 		t.Fatal("accepted ambiguous field")
 	}
 }

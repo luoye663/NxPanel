@@ -27,15 +27,6 @@ var (
 	errAmbiguous   = errors.New("所选 Release 有多个不同的产物匹配当前环境，请联系模块维护者检查兼容声明")
 )
 
-func ManifestProtocol(assets []Asset) int {
-	for _, asset := range assets {
-		if asset.Compatibility != nil {
-			return RangeProtocol
-		}
-	}
-	return Protocol
-}
-
 func validPlatform(arch, runtime string) bool {
 	return (arch == "amd64" || arch == "arm64") && (runtime == "nginx" || runtime == "openresty")
 }
@@ -118,14 +109,14 @@ func (asset Asset) Matches(target Target) bool {
 	return false
 }
 
-func (manifest Manifest) Match(target Target) (Asset, error) {
-	for _, asset := range manifest.Assets {
+func (release CatalogRelease) Match(target Target) (Asset, error) {
+	for _, asset := range release.Assets {
 		if asset.Compatibility == nil && asset.Matches(target) {
 			return asset, nil
 		}
 	}
 	var selected Asset
-	for _, asset := range manifest.Assets {
+	for _, asset := range release.Assets {
 		if asset.Compatibility == nil || !asset.Matches(target) {
 			continue
 		}

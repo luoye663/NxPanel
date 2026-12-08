@@ -198,8 +198,8 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 		saveCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		detail := ""
-		if result.ExitCode != nil && nginxmodule.ValidDigest(result.ScriptSHA256) {
-			detail = fmt.Sprintf("脚本版本 %s，SHA-256 %s，退出状态 %d", result.Version, result.ScriptSHA256, *result.ExitCode)
+		if nginxmodule.ValidDigest(result.AssetSHA256) {
+			detail = fmt.Sprintf("模块版本 %s，产物 SHA-256 %s", result.Version, result.AssetSHA256)
 		}
 		switch {
 		case err != nil:

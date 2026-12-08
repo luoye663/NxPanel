@@ -1,16 +1,43 @@
 # Nginx 模块发布与联调
 
-当前以 **GeoIP2** 为例。NxPanel 主仓库维护[根签授权清单](signing-trust.md)，各模块在自己的 GitHub 仓库发布签名源码、清单和安装／卸载脚本。模块服务同步这些材料，所有正式 `.so` 由服务按需编译、试载、签名并缓存。Agent 只访问模块服务，独立验证根授权、源码清单、构建签名和文件摘要；生产服务器不需要编译工具。
+NxPanel 采用**声明式安装 + 角色三权分离**架构：
+
+- 主仓库只维护极简的[根签角色授权清单](signing-trust.md)（`update_keys` / `catalog_keys` / `build_keys`），不存放模块列表。
+- 模块列表、声明式运行库依赖和源码版本由维护者在 `nginx-module-builder` 的 `/admin/` 自由增删改查并按需**手动同步**，再通过本地 `catalog` 私钥一行命令签名粘贴发布（构建机不持有 `catalog` 私钥）。
+- **零远程 root 脚本**：彻底取消 `install.sh` / `uninstall.sh`。Agent 验签 `.so` 后由内置开源 Go 代码原子试载、按签名声明安装缺失系统运行库（从系统官方源）、写入配置并平滑重载 Nginx。
 
 - [模块商店使用指南](../nginx-module-store-usage.md) · [模块服务部署指南](../nginx-module-store-deployment.md)
 
-## 本地联调
+## 本地快速联调（零 GitHub，30 秒启动）
 
-**只用测试 VM 或临时容器。** 临时测试签名仅由 `module_dev` Agent 接受，不需要生产根密钥。独立示例仓库默认放在 `local-module-repos/nginx-module-assets-example/`，不会随主仓库克隆；可用 `NXPANEL_MODULE_EXAMPLE` 指定绝对路径。测试源使用 `/var/lib/nxpanel-nginx-modules-test/active/*.conf`；正式源使用 `/var/lib/nxpanel-nginx-modules/active/*.conf`。切换前用安装时的 Agent 和签名源卸载模块，不直接移动文件或改写 `include`。
+**只用测试 VM 或临时容器。**
 
-### Docker 联调
+### 方式 1：直连本地 `nginx-module-builder`（推荐）
 
-在 NxPanel 源码根目录构建开发镜像。测试 OpenResty 时换用 `docker/Dockerfile.openresty`。将 `MODULE_RUNTIME_SHA256` 设置为已核验的对应运行时源码归档摘要。
+1. 在独立构建服务仓库（例如 `local-module-repos/nginx-module-builder`）一键初始化本地测试密钥和示例目录：
+
+   ```sh
+   make dev-seed
+   ```
+
+2. 按命令提示导出测试 `NXPANEL_ROOT_PUBLIC_KEY` 并启动构建服务：
+
+   ```sh
+   export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./.dev/keys/root/trust.pub)"
+   make dev
+   ```
+
+3. 在主仓库启动 `module_dev` Agent 指向本地构建服务（测试源使用 `/var/lib/nxpanel-nginx-modules-test/`，与正式环境隔离）：
+
+   ```sh
+   NXPANEL_MODULE_TEST_STORE=http://127.0.0.1:8080 \
+   NXPANEL_MODULE_TEST_ROOT_KEY="$(cat local-module-repos/nginx-module-builder/.dev/keys/root/trust.pub)" \
+   make run-agent BUILD_TAGS=module_dev
+   ```
+
+4. 启动 API（`make run-api`）并打开面板 **Nginx 管理 → 模块管理**，即可完整联调目录刷新、版本选择、预检和构建服务状态。
+
+### 方式 2：Docker 静态测试 Fixture 联调
 
 ```sh
 docker build -f docker/Dockerfile.nginx --build-arg MODULE_AGENT_BUILD_TAGS=module_dev -t nxpanel:module-dev .
@@ -24,51 +51,10 @@ docker run --rm --entrypoint /bin/sh \
 bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-fixture --manual
 ```
 
-打开脚本打印的地址，确认模块管理显示「本地测试源」后试装卸。去掉 `--manual` 运行自动联调。测试容器需要访问 Alpine 软件源来安装缺少的运行库。
-
-### 二进制联调（Linux VM）
-
-1. 在主仓库根目录构建本机候选包；已有匹配候选包时，用其目录替换 `-input`。以 OpenResty 为例，将 `MODULE_NGINX_BIN` 换成实际二进制；没有匹配配方时提供已核验的源码摘要 `MODULE_RUNTIME_SHA256`。
-
-   ```sh
-   EXAMPLE=${NXPANEL_MODULE_EXAMPLE:-$PWD/local-module-repos/nginx-module-assets-example}
-   MODULE_NGINX_BIN=/usr/local/openresty/nginx/sbin/nginx \
-     bash "$EXAMPLE/prepare-release.sh" "$PWD" luoye663/NxPanel-NginxModel-GeoIP2 v3.4.1 local-host
-   go run ./cmd/nxpanel-module-catalog -candidate -test-fixture -sequence "$(date +%s)" \
-     -input "$EXAMPLE/.work/local-host/bundle" -output tmp/my-module-fixture
-   ```
-
-2. 在一个终端用 `python3 -m http.server 18081 --bind 127.0.0.1 --directory tmp/my-module-fixture/feed` 提供临时源。正式 Agent 不接收这个临时源。
-3. 确认 `configs/config.yaml` 的 Nginx、socket 和数据目录都指向测试环境，并启动测试 Nginx/OpenResty。在另一终端以 root 启动测试 Agent：
-
-   ```sh
-   NXPANEL_MODULE_TEST_FEED=http://127.0.0.1:18081/modules.json \
-   NXPANEL_MODULE_TEST_KEYS="$(cat tmp/my-module-fixture/trust.pub)" \
-   make run-agent BUILD_TAGS=module_dev
-   ```
-
-4. 以非 root 账号运行 `make build-frontend` 和 `make run-api`，测试 API 只监听回环地址。重新生成测试密钥前，先卸载旧测试模块并归档其状态，或重建测试实例。
-
 ## 官方发布
 
-### 首次配置与登记
-
-1. 按[根签名指南](signing-trust.md)初始化主仓库。给每个模块独立生成密钥，例如 `go run ./cmd/nxpanel-update-package -keygen "$HOME/nxpanel-geoip2-release-key" -key-id geoip2-1`。
-2. 在主仓库 `trust.json` 的 `modules` 中登记模块的 `id`、`name`、`description`、`repository`、`symbol` 和 `keys`。GeoIP2 示例：`geoip2`、`luoye663/NxPanel-NginxModel-GeoIP2`、`ngx_http_geoip2_module`，以及对应的完整公钥。增加序号，离线签发并提交公开的 `trust.json` 和 `trust.sig`。
-3. 在模块仓库设置 Actions 变量 `NXPANEL_ROOT_PUBLIC_KEY`（NxPanel 根公钥）及受保护的 `module-release-signing` 环境 Secret `NXPANEL_MODULE_RELEASE_SIGNING_KEYS`（该模块私钥）。值都填 `key-id:BASE64` 完整一行，不填路径。签名环境只允许默认分支且要求审批。
-4. 将模块仓库的 `.github/nxpanel-tools.sha` 固定到主仓库已审核且支持根签授权的提交，填完整 40 位小写 SHA。先合入工具和工作流，再发布首版清单，最后更新模块仓库的工具 SHA。签名任务读取主仓库当前公开授权，但不执行该分支的代码。
-
-### 发布新版本
-
-在模块仓库运行 **Publish GeoIP2 source release**，填新 tag。签名任务核验候选摘要、授权、仓库和 tag，再上传签名清单、源码归档和安装／卸载脚本。不要编译或上传 `.so`；清单声明了预编译资产的 Release 不会被服务收录。
-
-在本机可用 `bash prepare-release.sh /path/to/nxpanel owner/repo v3.4.0 source` 生成纯源码候选包。`.work/` 不提交。若离线签名，审核 `candidate.json` 的 SHA-256，不在签名机执行候选脚本，再运行：
-
-```sh
-NXPANEL_ROOT_PUBLIC_KEY="$(cat /path/to/root/trust.pub)" \
-NXPANEL_MODULE_RELEASE_SIGNING_KEYS="$(cat /path/to/module/signing.key)" \
-  go run ./cmd/nxpanel-module-catalog -candidate -trust-dir /path/to/signed-policy \
-    -input /path/to/verified/bundle -output /path/to/verified/bundle
-```
-
-上传 Release 清单、签名和清单列出的文件到新 tag 的草稿，再发布正式版。正常发版本不需要改主仓库或使用根私钥；新登记、换钥和撤销才更新[授权清单](signing-trust.md)。
+1. **模块源码仓库**（如 `NxPanel-NginxModel-GeoIP2`）：完全独立，**不绑定 NxPanel 主仓库 commit hash，不需要模块私钥或安装脚本**。运行工作流 **Publish GeoIP2 source release**（或直接发布带 `config` 的标准 GitHub Release）即可产出纯源码归档。
+2. **构建服务控制台（`/admin/`）**：
+   - 在模块列表中添加或编辑模块，填写 GitHub URL、Nginx 符号及可选的声明式运行库依赖。
+   - 点击 **「手动同步」** 拉取新版本源码归档（零后台定时轮询）。
+   - 点击 **「准备发布（冻结草稿）」** → 在本地终端运行控制台给出的一行 `nxpanel-trust -sign-catalog` 命令核对内容并生成单行签名 → 粘贴回网页点击 **「验签并发布」**。

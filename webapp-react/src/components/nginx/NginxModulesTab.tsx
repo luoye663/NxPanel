@@ -64,7 +64,7 @@ export function NginxModulesTab() {
     if (!confirmation) return
     confirmDanger({
       title: `卸载 ${module.name}`, confirmLabel: '卸载',
-      message: `将以 root 执行 ${module.name} 的已签名卸载脚本。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
+      message: `将移除 ${module.name} 的模块加载配置并平滑重载 Nginx。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
       onConfirm: async () => { await change.mutateAsync({ id: module.id, confirmation }) },
     })
   }
@@ -74,7 +74,7 @@ export function NginxModulesTab() {
   return (
     <Stack gap="md">
       <Group justify="space-between">
-        <Text size="sm" c="dimmed">{list.data?.test_feed ? '当前使用本地测试源，仅用于联调。' : '正式模块由构建服务编译并签名；Agent 验证签名和本机兼容性。'}</Text>
+        <Text size="sm" c="dimmed">{list.data?.test_feed ? '当前使用本地测试源，仅用于联调。' : '正式模块由构建服务编译并签名；Agent 验签后以声明式流程加载，不执行远程脚本。'}</Text>
         <Button variant="default" size="xs" loading={list.isFetching || refresh.isPending} onClick={() => refresh.mutate()}>刷新在线目录</Button>
       </Group>
       {list.isLoading ? <Loader size="sm" /> : null}
@@ -155,7 +155,7 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
         {build.isError ? <ErrorAlert error={build.error} title="构建请求未受理" /> : null}
         {preflight.data?.reason ? <>{!buildStatus ? <Alert color="yellow" title="此版本不可安装">{preflight.data.reason}</Alert> : null}<Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button></> : null}
         {confirmation ? <Alert color="orange" title={`确认安装 ${preflight.data?.version}（${tag}）`}>
-          将在 {preflight.data?.runtime || '当前 Nginx 实例'} 上以 root 执行已签名脚本。脚本可安装依赖、修改配置并重载 Nginx。
+          将在 {preflight.data?.runtime || '当前 Nginx 实例'} 上加载已签名模块（必要时从系统官方源安装其声明的运行库），更新配置并平滑重载 Nginx，不执行远程脚本。
         </Alert> : null}
         {error ? <ErrorAlert error={error} title="无法开始安装" /> : null}
         <Group justify="flex-end">

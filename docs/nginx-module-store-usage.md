@@ -9,7 +9,7 @@
 3. 等待预检。如果构建服务已有适配当前运行时的签名成品，点击 **确认安装**；如果提示「需构建」，按[按需构建](#按需构建)操作。
 4. 等待安装任务成功，模块显示「已启用」。构建成功不等于安装成功；Agent 会重新验签，在本机试载并检查配置，通过后才平滑重载。
 
-> 正式模块的安装、卸载脚本由 Agent 验签后以 root 执行。Docker 部署中，运行库和模块装在 NxPanel 容器内，不装到宿主机。安装不会自动升级 Nginx；模块可能从现有系统源安装所需的运行库。
+> 正式模块采用纯声明式安装：Agent 独立验证根公钥、目录签名和构建产物 `.so` 签名，**不下载也不执行任何远程安装或卸载脚本**。若试载提示缺少模块声明的运行库，Agent 仅从现有系统官方源安装经签名的依赖包。Docker 部署中，运行库和模块装在 NxPanel 容器内，不装到宿主机。
 
 以 **GeoIP2** 为例，安装成功后还需在 **面板设置 → GeoIP** 安装 MMDB，再在站点访问限制中配置地域规则。单独安装 GeoIP2 不会下载数据库或自动启用规则。参见[访问限制和地域规则](access-policy.md#geoip2-升级与回滚)。
 
@@ -35,7 +35,7 @@ NXPANEL_MODULE_STORE_URL=https://modules.example.com
 NXPANEL_MODULE_BUILD_TOKEN=替换为运营方发放的令牌
 ```
 
-地址只能是受信任的 HTTPS 源站，不加 `/v1/` 或其他子路径。覆盖服务地址不会替换 Agent 内置的根公钥，服务必须提供由同一根签发的授权清单。Agent 不直连 GitHub：源码清单和脚本由服务同步，`.so` 由服务自行构建并签名。
+地址只能是受信任的 HTTPS 源站，不加 `/v1/` 或其他子路径。覆盖服务地址不会替换 Agent 内置的根公钥，服务必须提供由同一根签发的授权清单与目录。Agent 不直连 GitHub：源码归档由运营方手动同步并经维护者本地私钥签入目录，`.so` 由构建服务自行编译并签名。
 
 - **宿主机（systemd）**：把变量保存到仅 root 可读的 `/etc/nxpanel-module-store.env`（`0600`）。执行 `sudo systemctl edit nxpanel-agent`，在 `[Service]` 下添加 `EnvironmentFile=/etc/nxpanel-module-store.env`，再执行 `sudo systemctl restart nxpanel-agent`。
 - **Docker Compose**：在 NxPanel 部署目录的 `.env` 中设置变量；确认使用支持这些变量的 Compose 模板。改环境变量需要重建容器，不是 `docker restart`。若已有在线安装的模块，先按下一节的步骤处理，再用原 profile 执行 `docker compose --profile nginx up -d` 或 `docker compose --profile openresty up -d`。
@@ -58,4 +58,4 @@ Agent 运行时填写了有效地址就使用该地址；留空则使用发行�
 | 找得到模块，但没有匹配的成品 | 确认服务支持当前系统、架构和运行时，有权限时申请构建。不要手动替换 `.so` 或关闭签名检查。 |
 | 无法核验 Nginx 实例或挂载路径 | 在状态管理确认 Agent 管理的是正确实例、有活跃 worker，且两者看到同一份主配置和模块目录。不必为此关闭 systemd 安全加固。 |
 | 卸载提示仍有依赖或凭据异常 | 检查访问规则和手写指令；凭据损坏或签名公钥被撤销时请联系维护方，不要手动删除托管目录。 |
-| 提示「需人工检查」 | 先保留操作记录、Nginx 日志、配置、`/var/lib/nxpanel-nginx-modules/script-task.json` 和记录中列出的任务目录；由维护人员核对配置与 worker 状态后处理，不要反复强行重试。 |
+| 提示「需人工检查」 | 先保留操作记录、Nginx 日志、配置和 `/var/lib/nxpanel-nginx-modules/action-task.json`；由维护人员核对配置与 worker 状态后处理，不要反复强行重试。 |

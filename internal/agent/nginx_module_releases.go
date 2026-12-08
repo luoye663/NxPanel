@@ -13,92 +13,26 @@ import (
 	"github.com/luoye663/nxpanel/internal/update"
 )
 
-type githubModuleRelease struct {
-	Tag         string     `json:"tag_name"`
-	Draft       *bool      `json:"draft"`
-	Prerelease  *bool      `json:"prerelease"`
-	PublishedAt *time.Time `json:"published_at"`
-}
-
-func (release githubModuleRelease) stable() bool {
-	return release.Draft != nil && !*release.Draft && release.Prerelease != nil && !*release.Prerelease &&
-		release.PublishedAt != nil && !release.PublishedAt.IsZero() && nginxmodule.ValidTag(release.Tag)
-}
-
-func (source moduleSource) storeReleases(ctx context.Context, repo, endpoint string, output any) error {
-	body, err := source.fetch(ctx, "repos/"+repo+"/releases"+endpoint+".json", 4<<20)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(body, output); err != nil {
-		return fmt.Errorf("模块服务 Release 响应无效")
-	}
-	return nil
-}
-
-func (source moduleSource) releasePage(ctx context.Context, entry nginxmodule.IndexEntry, page int) (nginxmodule.ReleasePage, error) {
+func moduleReleasePage(entry nginxmodule.CatalogModule, page int) nginxmodule.ReleasePage {
 	result := nginxmodule.ReleasePage{Tags: []string{}}
-	var releases []githubModuleRelease
-	if err := source.storeReleases(ctx, entry.Repository, "/pages/"+strconv.Itoa(page), &releases); err != nil {
-		return result, err
-	}
-	if releases == nil || len(releases) > nginxmodule.ReleasePageSize {
-		return result, fmt.Errorf("模块 Release 分页响应无效")
-	}
-	seen := make(map[string]bool)
-	for _, release := range releases {
-		if release.stable() && !seen[release.Tag] {
-			seen[release.Tag] = true
-			result.Tags = append(result.Tags, release.Tag)
-		}
-	}
-	if len(releases) == nginxmodule.ReleasePageSize && page < nginxmodule.MaxReleasePage {
-		result.NextPage = page + 1
+	if len(entry.Releases) == 0 {
+		return result
 	}
 	if page == 1 {
-		var latest githubModuleRelease
-		err := source.storeReleases(ctx, entry.Repository, "/latest", &latest)
-		if err != nil && !errors.Is(err, errModuleResourceNotFound) {
-			return result, err
-		}
-		if err == nil && latest.stable() {
-			result.Latest = latest.Tag
-			if !seen[latest.Tag] {
-				result.Tags = append([]string{latest.Tag}, result.Tags...)
-			}
-		}
+		result.Latest = entry.Releases[0].Tag
 	}
-	return result, nil
-}
-
-func (source moduleSource) releaseManifest(ctx context.Context, entry nginxmodule.IndexEntry, tag string) (nginxmodule.Manifest, moduleReceipt, error) {
-	var published githubModuleRelease
-	var receipt moduleReceipt
-	if err := source.storeReleases(ctx, entry.Repository, "/tags/"+tag, &published); err != nil {
-		return nginxmodule.Manifest{}, receipt, err
+	start := (page - 1) * nginxmodule.ReleasePageSize
+	if start >= len(entry.Releases) {
+		return result
 	}
-	if !published.stable() || published.Tag != tag {
-		return nginxmodule.Manifest{}, receipt, fmt.Errorf("所选版本不是已发布的正式 Release")
+	end := min(start+nginxmodule.ReleasePageSize, len(entry.Releases))
+	for _, release := range entry.Releases[start:end] {
+		result.Tags = append(result.Tags, release.Tag)
 	}
-	release := nginxmodule.Release{Repository: entry.Repository, Tag: tag}
-	raw, err := source.fetch(ctx, nginxmodule.ManifestName, nginxmodule.MaxEnvelope, release)
-	if err != nil {
-		return nginxmodule.Manifest{}, receipt, err
+	if end < len(entry.Releases) && page < nginxmodule.MaxReleasePage {
+		result.NextPage = page + 1
 	}
-	signature, err := source.fetch(ctx, nginxmodule.ManifestSig, nginxmodule.MaxEnvelope, release)
-	if err != nil {
-		return nginxmodule.Manifest{}, receipt, err
-	}
-	manifest, err := nginxmodule.VerifyManifest(raw, signature, entry, tag, source.test)
-	if err != nil {
-		return nginxmodule.Manifest{}, receipt, err
-	}
-	if !source.test {
-		if err := manifest.RequireSourceOnly(); err != nil {
-			return nginxmodule.Manifest{}, receipt, err
-		}
-	}
-	return manifest, moduleReceipt{Tag: tag, Manifest: raw, Signature: signature}, nil
+	return result
 }
 
 func (s *Server) handleNginxModuleReleases(w http.ResponseWriter, r *http.Request) {
@@ -120,17 +54,12 @@ func (s *Server) handleNginxModuleReleases(w http.ResponseWriter, r *http.Reques
 		writeAgentError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	entry, ok := feed.entry(id)
+	entry, ok := feed.module(id)
 	if !ok {
-		writeAgentError(w, http.StatusNotFound, "模块未登记在可信索引中")
+		writeAgentError(w, http.StatusNotFound, "模块未登记在可信目录中")
 		return
 	}
-	pageData, err := s.moduleSource.releasePage(ctx, entry, page)
-	if err != nil {
-		writeAgentError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	writeAgentOK(w, pageData)
+	writeAgentOK(w, moduleReleasePage(entry, page))
 }
 
 func (s *Server) handleNginxModulePreflight(w http.ResponseWriter, r *http.Request) {
@@ -156,20 +85,22 @@ func (s *Server) handleNginxModulePreflight(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh bool) (moduleOffer, error) {
 	var offer moduleOffer
-	if err := s.moduleSource.checkScriptJournal(); err != nil {
+	if err := s.moduleSource.checkActionJournal(); err != nil {
 		return offer, err
 	}
 	feed, err := s.loadModuleFeed(ctx, fresh)
 	if err != nil {
 		return offer, err
 	}
-	entry, ok := feed.entry(id)
+	entry, ok := feed.module(id)
 	if !ok {
-		return offer, fmt.Errorf("模块未登记在可信索引中")
+		return offer, fmt.Errorf("模块未登记在可信目录中")
 	}
 	instance, version, managed, runtimeErr := s.moduleSnapshot(ctx)
 	offer = s.describeModule(ctx, instance, version, entry.DisplayModule(), managed[id], false, true, runtimeErr)
-	offer.buildKeys, offer.trustExpiry = feed.policy.Build, feed.policy.ExpiresAt
+	offer.buildKeys = feed.policy.Build
+	offer.trustExpiry = feed.policy.ExpiresAt
+	offer.catalogExpiry = feed.catalog.ExpiresAt
 	if offer.status.Action != "install" {
 		reason := offer.status.Reason
 		if reason == "" {
@@ -181,15 +112,20 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 	if err != nil {
 		return offer, err
 	}
-	manifest, receipt, err := s.moduleSource.releaseManifest(ctx, entry, tag)
-	if err != nil {
-		return offer, err
+	release, ok := entry.Release(tag)
+	if !ok {
+		return offer, fmt.Errorf("所选版本不在可信目录中")
 	}
 	var asset nginxmodule.Asset
-	if s.moduleSource.test {
-		asset, err = manifest.Match(target)
+	receipt := moduleReceipt{Tag: tag, Module: entry.DisplayModule()}
+	if s.moduleSource.fixture {
+		asset, err = release.Match(target)
 	} else {
-		request := observedBuildRequest(ctx, instance, target, manifest, receipt.Manifest)
+		if err = release.RequireSourceOnly(); err != nil {
+			return offer, err
+		}
+		receipt.SourceSHA256 = release.Source.SHA256
+		request := observedBuildRequest(ctx, instance, target, entry, release)
 		offer.buildRequest = &request
 		status, statusErr := s.moduleSource.buildStatus(ctx, request, offer.buildKeys, false)
 		if statusErr != nil {
@@ -201,7 +137,7 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 		}
 		var built nginxmodule.BuildResult
 		var signed nginxmodule.SignedBuild
-		built, signed, err = s.moduleSource.getBuild(ctx, request, manifest, receipt.Manifest, offer.buildKeys)
+		built, signed, err = s.moduleSource.getBuild(ctx, request, entry, release, offer.buildKeys)
 		if err == nil {
 			asset, receipt.Build = built.Asset, &signed
 		}
@@ -209,6 +145,7 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 	if err != nil {
 		return offer, err
 	}
+	receipt.Asset = asset
 	path := s.moduleSource.assetPath(id, asset.SHA256)
 	if err := s.moduleActionReadiness(ctx, instance, true, id, path); err != nil {
 		return offer, err
@@ -217,8 +154,8 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 	if err != nil {
 		return offer, err
 	}
-	offer.module, offer.asset, offer.target, offer.path, offer.receipt = manifest.Module, asset, target, path, receipt
-	offer.identity = "install " + sha256Text(entryBytes) + " " + sha256Text(receipt.Manifest) + " " + asset.SHA256
+	offer.module, offer.asset, offer.target, offer.path, offer.receipt = entry.DisplayModule(), asset, target, path, receipt
+	offer.identity = "install " + sha256Text(entryBytes) + " " + tag + " " + asset.SHA256
 	offer.confirmation = moduleConfirmation(instance, target, offer.identity)
 	return offer, nil
 }
@@ -244,8 +181,9 @@ func (s *Server) handleNginxModuleBuild(w http.ResponseWriter, r *http.Request) 
 		writeAgentError(w, http.StatusConflict, "当前环境不能提交构建，请重新检查")
 		return
 	}
-	if !time.Now().Before(offer.trustExpiry) {
-		writeAgentError(w, http.StatusConflict, "授权清单已过期")
+	now := time.Now()
+	if (!offer.trustExpiry.IsZero() && !now.Before(offer.trustExpiry)) || !now.Before(offer.catalogExpiry) {
+		writeAgentError(w, http.StatusConflict, "授权清单或模块目录已过期")
 		return
 	}
 	status, err := s.moduleSource.buildStatus(ctx, *offer.buildRequest, offer.buildKeys, true)

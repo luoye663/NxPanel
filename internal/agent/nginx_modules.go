@@ -17,19 +17,20 @@ import (
 )
 
 type moduleOffer struct {
-	status       nginxmodule.Status
-	module       nginxmodule.Module
-	asset        nginxmodule.Asset
-	target       nginxmodule.Target
-	managed      managedModule
-	path         string
-	identity     string
-	confirmation string
-	receipt      moduleReceipt
-	buildRequest *nginxmodule.BuildRequest
-	buildStatus  *nginxmodule.BuildStatus
-	buildKeys    string
-	trustExpiry  time.Time
+	status        nginxmodule.Status
+	module        nginxmodule.Module
+	asset         nginxmodule.Asset
+	target        nginxmodule.Target
+	managed       managedModule
+	path          string
+	identity      string
+	confirmation  string
+	receipt       moduleReceipt
+	buildRequest  *nginxmodule.BuildRequest
+	buildStatus   *nginxmodule.BuildStatus
+	buildKeys     string
+	trustExpiry   time.Time
+	catalogExpiry time.Time
 }
 
 func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
@@ -61,20 +62,20 @@ func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			listing.FeedState, listing.FeedMessage = "error", err.Error()
 			feed = s.cachedModuleFeed()
-			if feed.floor.Sequence != 0 {
+			if feed.catalogFloor.Sequence != 0 {
 				listing.FeedState = "stale"
 			}
 		}
 	}
 	instance, version, managed, runtimeErr := s.moduleSnapshot(ctx)
 	listing.Busy = runtimeErr == errModuleBusy
-	recoveryErr := s.moduleSource.checkScriptJournal()
-	modules := make([]nginxmodule.Module, 0, len(feed.entries))
+	recoveryErr := s.moduleSource.checkActionJournal()
+	modules := make([]nginxmodule.Module, 0, len(feed.catalog.Modules))
 	if local {
 		modules = []nginxmodule.Module{nginxmodule.GeoIP2Module()}
 	} else {
-		seen := make(map[string]bool, len(feed.entries))
-		for _, entry := range feed.entries {
+		seen := make(map[string]bool, len(feed.catalog.Modules))
+		for _, entry := range feed.catalog.Modules {
 			modules = append(modules, entry.DisplayModule())
 			seen[entry.ID] = true
 		}
@@ -93,7 +94,7 @@ func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, module := range modules {
-		_, registered := feed.entry(module.ID)
+		_, registered := feed.module(module.ID)
 		offer := s.describeModule(ctx, instance, version, module, managed[module.ID], !local, registered && listing.FeedState == "online", runtimeErr)
 		if recoveryErr != nil {
 			offer.status.State, offer.status.Reason = "needs_attention", recoveryErr.Error()
@@ -144,7 +145,7 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 	defer s.moduleMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), nginxmodule.ActionTimeout)
 	defer cancel()
-	if err := s.moduleSource.checkScriptJournal(); err != nil {
+	if err := s.moduleSource.checkActionJournal(); err != nil {
 		writeAgentOK(w, nginxmodule.Result{State: "needs_attention", Message: err.Error()})
 		return
 	}
@@ -181,7 +182,7 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) describeModule(ctx context.Context, instance moduleRuntime, version CmdResult, module nginxmodule.Module, managed managedModule, checkUninstall, canInstall bool, runtimeErr error) moduleOffer {
-	offer := moduleOffer{module: module, managed: managed, status: nginxmodule.Status{ID: module.ID, Name: module.Name, Description: module.Description, Repository: module.Release.Repository, State: "unavailable", TestFeed: s.moduleSource.test}}
+	offer := moduleOffer{module: module, managed: managed, status: nginxmodule.Status{ID: module.ID, Name: module.Name, Description: module.Description, Repository: module.Repository, State: "unavailable", TestFeed: s.moduleSource.test}}
 	status := &offer.status
 	if runtimeErr != nil {
 		status.Reason = runtimeErr.Error()
