@@ -2,13 +2,13 @@
 
 NxPanel 采用**声明式安装 + 角色三权分离 + 申请审批制**架构：
 
-- 主仓库只维护极简的[根签角色授权清单](signing-trust.md)（`update_keys` / `catalog_keys` / `build_keys`），不存放模块列表。
+- 主仓库只维护[根签角色授权清单](#生成生产环境密钥与签发授权清单)（`update_keys` / `catalog_keys` / `build_keys`）。
 - 模块列表、声明式运行库依赖和源码版本由维护者在 `nginx-module-builder` 的 `/admin/` 自由增删改查并按需**手动同步**，再通过本地 `catalog` 私钥一行命令签名粘贴发布（构建机不持有 `catalog` 私钥）。
 - **免构建令牌 + 管理员审批**：用户端发现缺少当前系统对应的 `.so` 时（即使构建服务尚未配置对应运行时适配器），无需配置任何构建令牌，直接在面板点击 **「申请构建」**；构建服务按指纹去重并限流落库为「等待管理员审核」，管理员在 `/admin/?tab=builds` 审核点击 **「允许构建」** 后才由 Worker 启动 Docker 编译。
 - **运行时适配器全量 CRUD**：支持在 `/admin/?tab=adapters` 自由增删改查各系统版本/架构/运行时的编译适配器（可一键导入常用 Ubuntu/Debian 模板，也可自定义填写其他发行版或外部预置镜像）。
 - **零远程 root 脚本**：彻底取消 `install.sh` / `uninstall.sh`。Agent 验签 `.so` 后由内置开源 Go 代码原子试载、按签名声明安装缺失系统运行库（从系统官方源）、写入配置并平滑重载 Nginx。
 
-- [模块商店使用指南](../nginx-module-store-usage.md) · [模块服务部署指南](../nginx-module-store-deployment.md)
+- [模块商店使用指南](nginx-module-store-usage.md) · [模块服务部署指南](nginx-module-store-deployment.md)
 
 ## 本地完整联调（含真实编译、审批与安装）
 
@@ -106,36 +106,47 @@ docker run --rm --entrypoint /bin/sh \
 bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-fixture --manual
 ```
 
-## 生成生产环境密钥与签发 `trust.json`
+## 生成生产环境密钥与签发授权清单
 
-`make dev-seed` 仅生成**本地联调测试密钥**（`dev-root-1` 等），**切勿用于生产环境**。生产环境请按以下步骤在可信设备生成正式四权密钥并签发 `trust.json`（详见[根签名与授权](signing-trust.md)）：
+`make dev-seed` 仅生成**本地联调测试密钥**（`dev-root-1` 等），**切勿用于生产环境**。面板只认编译期内置的根公钥，根私钥只负责给极简的角色授权清单（`trust.json`）签字。各角色密钥严格隔离，禁止混用：
 
-1. **生成四对生产 Ed25519 密钥**（`keys/` 已被 `.gitignore` 忽略；`root` 私钥务必离线保管，`catalog` 私钥只留维护者本机）：
+| 角色密钥 | 存放位置 | 用途 |
+| --- | --- | --- |
+| 根密钥 (`root`) | **离线可信设备** | 签发角色授权清单 `trust.json`；其公钥 `trust.pub` 整行即 `NXPANEL_ROOT_PUBLIC_KEY` |
+| 面板更新 (`update`) | 主仓库 `release-signing` 环境 Secret | 签发面板在线更新清单 |
+| 模块目录 (`catalog`) | **维护者本机**（不上传构建机） | 对 `/admin/` 冻结的目录草稿执行本地签名发布 `catalog.json` |
+| 模块构建 (`module-build`) | 构建主机 `secrets/signing.key`（`0600`） | 仅挂载到无网络的 `signer` 容器，只签发按需编译的 `.so` 成品 |
 
-   ```sh
+每对密钥均产出公钥 `trust.pub`（`key-id:BASE64`，可公开）与私钥 `signing.key`（权限 `0600`）。
+
+1. **生成四对正式 Ed25519 密钥**（在 NxPanel 主仓库根目录运行；`./keys/` 已被 `.gitignore` 忽略，离线设备也可改用独立目录如 `$HOME/nxpanel-prod-keys`）：
+
+   ```bash
    mkdir -p -m 700 ./keys
-   # 1) 根密钥（离线设备保管，其 trust.pub 整行作为 NXPANEL_ROOT_PUBLIC_KEY）
    go run ./cmd/nxpanel-update-package -keygen ./keys/root -key-id nxpanel-root-1
-   # 2) 面板在线更新密钥（仅用于主仓库发布工作流）
    go run ./cmd/nxpanel-update-package -keygen ./keys/update -key-id release-1
-   # 3) 模块目录签发密钥（保留在维护者本机，用于模式 B 本地签发 catalog.json）
    go run ./cmd/nxpanel-update-package -keygen ./keys/catalog -key-id catalog-1
-   # 4) 模块构建签名密钥（仅放到构建主机的隔离 signer 容器 secrets/signing.key）
    go run ./cmd/nxpanel-update-package -keygen ./keys/module-build -key-id module-build-1
    ```
 
    同时为构建服务 `/admin/` 控制台生成高强度登录 Key（写入构建机 `.env` 的 `BUILDER_WEB_KEY`）：
 
-   ```sh
+   ```bash
    openssl rand -hex 32
    ```
 
-2. **填写并离线签发角色授权清单 `trust.json`**：
+2. **生成并离线签发 `trust.json` / `trust.sig`**：
 
-   ```sh
-   cp -i catalog/trust/trust.example.json ./keys/trust-draft.json
-   # 将 ./keys/update/trust.pub、./keys/catalog/trust.pub、./keys/module-build/trust.pub 的完整一行
-   # 分别填入 ./keys/trust-draft.json 的 update_keys、catalog_keys、build_keys 字段
+   ```bash
+   cat > ./keys/trust-draft.json <<EOF
+   {
+     "version": 1,
+     "sequence": 1,
+     "update_keys": "$(cat ./keys/update/trust.pub)",
+     "catalog_keys": "$(cat ./keys/catalog/trust.pub)",
+     "build_keys": "$(cat ./keys/module-build/trust.pub)"
+   }
+   EOF
 
    export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./keys/root/trust.pub)"
    go run ./cmd/nxpanel-trust -sign ./keys/trust-draft.json \
@@ -143,13 +154,17 @@ bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-f
    go run ./cmd/nxpanel-trust -check ./keys/trust-signed
    ```
 
-3. **分发与导入**：
-   - 将 `./keys/root/trust.pub` 作为 `NXPANEL_ROOT_PUBLIC_KEY` 编译进 NxPanel 发行版和构建服务镜像。
-   - 将 `./keys/module-build/signing.key` 通过 `./deploy.sh --signing-key` 交给构建服务 `signer` 容器。
-   - 登录构建服务 `/admin/?tab=trust`，点击 **「更新根签授权清单」**，粘贴 `./keys/trust-signed/trust.json` 与 `trust.sig` 验签生效。
+   > `version` 保持 `1`；每次更新清单时 `sequence` 必须严格递增（防回滚）；未显式指定 `issued_at`/`expires_at` 时默认从签名起有效 180 天。
 
-> **离线签发 `trust.json` 与控制台「更新根签授权清单」的关系**：这两步是同一份授权清单的上下游——第 2 步在**离线设备**用 `root` 根私钥签发产出 `trust.json` + `trust.sig`，第 3 步在构建服务 `/admin/?tab=trust` 点击 **「更新根签授权清单」** 粘贴导入，构建服务用内置的根公钥验签入库并通过 `/v1/trust.json` 对外分发。
-> - **需要执行这两步的时机**：首次生产部署、授权到期续期（默认 180 天）或轮换/撤销 `catalog`/`build` 角色私钥（递增 `sequence` 重签后再粘贴覆盖）。
+3. **分发与导入产出文件**：
+   - `./keys/root/trust.pub` → 作为 `NXPANEL_ROOT_PUBLIC_KEY`（搭配模块构建服务地址 `NXPANEL_MODULE_STORE_URL`）编译进 NxPanel 发行版与 `nginx-module-builder` 镜像，注入方式见 [README.md — Release 流程](../../README.md#release-流程)。
+   - `./keys/update/signing.key` → 写入主仓库受保护的 `release-signing` 环境 Secret（`NXPANEL_UPDATE_SIGNING_KEYS`）；面板在线更新需将 `trust-signed/trust.json` 与 `trust.sig` 提交到主仓库 `catalog/trust/`。
+   - `./keys/module-build/signing.key` → 部署构建服务时通过 `./deploy.sh --signing-key` 交给无网络 `signer` 容器。
+   - `./keys/trust-signed/trust.json` 与 `trust.sig` → 登录构建服务 `/admin/?tab=trust`，点击 **「更新根签授权清单」** 粘贴提交，验签入库后通过 `/v1/trust.json` 对外分发（也支持 CLI `nginx-module-builder import <dir>`）。
+   - `./keys/catalog/signing.key` → 留在维护者本机，日常在网页本地或终端签发 `catalog.json`。
+
+> **离线签发 `trust.json` 与控制台「更新根签授权清单」的关系**：第 2 步在**离线设备**用 `root` 根私钥签发产出 `trust.json` + `trust.sig`，第 3 步在构建服务 `/admin/?tab=trust` 点击 **「更新根签授权清单」** 粘贴导入，由构建服务用内置根公钥验签入库并对外分发。
+> - **需要执行的时机**：首次生产部署、授权到期续期（默认 180 天）、或轮换/撤销角色私钥（从 `trust-draft.json` 移除泄露公钥、递增 `sequence` 重签后再导入覆盖；若需更换根公钥，须使用内置新根公钥的面板发行包和构建服务镜像重新导入并清理旧快照）。
 > - **不需要执行的时机**：日常新增/修改模块或同步版本（只需在 `/admin/?tab=modules` 用 `catalog` 私钥发布目录）；本地 `make dev-seed` 联调时工具已自动签好并导入测试版 `trust.json`。
 
 ## 官方发布

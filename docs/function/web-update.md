@@ -63,7 +63,7 @@
    go run ./cmd/nxpanel-update-package -keygen /path/to/new-key-dir -key-id release-1
    ```
 
-2. 将更新密钥的 `trust.pub` 填入[根签授权清单](signing-trust.md)的 `update_keys`。GitHub 仓库变量 `NXPANEL_ROOT_PUBLIC_KEY` 填根公钥；受保护的 `release-signing` 环境机密 `NXPANEL_UPDATE_SIGNING_KEYS` 填更新密钥的 `signing.key`。将环境限制到 `main` 并要求审核；私钥不提交到仓库，不进入镜像或普通 CI。
+2. 将更新密钥的 `trust.pub` 填入[根签授权清单](../nginx-model/nginx-modules.md#生成生产环境密钥与签发授权清单)的 `update_keys`。GitHub 仓库变量 `NXPANEL_ROOT_PUBLIC_KEY` 填根公钥；受保护的 `release-signing` 环境机密 `NXPANEL_UPDATE_SIGNING_KEYS` 填更新密钥的 `signing.key`。将环境限制到 `main` 并要求审核；私钥不提交到仓库，不进入镜像或普通 CI。
 3. 按 [Release 流程](../../README.md#release-流程)发起发布。正式版使用 `vX.Y.Z`；预发布版使用 `vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`，不会覆盖稳定镜像标签。发布保留完整安装包，另为两个 Linux 架构生成签名更新包。API 从主仓库获取最新授权并预检；更新器独立验签、拒绝回退，并在暂存和启用时检查授权。两者都不依赖模块服务。
 
 轮换日常更新密钥无需换基线：先发布含新旧公钥的清单，再切换签发，最后移除旧公钥。启用更新需要能重新获取授权；撤销或过期的暂存包不能启用。更新器本身不通过面板升级，旧信任协议或更换根时须手动安装新基线。

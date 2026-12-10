@@ -162,7 +162,7 @@ NxPanel 面向单机部署(后续可能支持主从控制)，采用 **API + Agen
 | 访问限制 | Basic Auth 加密访问、禁止访问规则、防盗链规则 |
 | 完整配置编辑 | 编辑站点完整 Nginx 配置，支持 marker 迁移 |
 | 访问分析 | 站点日志扫描、格式检测、趋势、路径/IP 聚合、异常洞察、CSV 导出 |
-| Nginx 管理 | 检测、安装 include 入口、`nginx -t`、reload、主配置编辑、常用参数管理、[在线模块商店](docs/nginx-module-store-usage.md) |
+| Nginx 管理 | 检测、安装 include 入口、`nginx -t`、reload、主配置编辑、常用参数管理、[在线模块商店](docs/nginx-model/nginx-module-store-usage.md) |
 | 文件管理 | 全局文件管理和站点级文件管理，支持读写、上传、下载、复制、移动、压缩、解压、权限和属主修改 |
 | 日志管理 | 站点 access/error 日志 tail、搜索、下载、实时追踪、历史切割日志查看和删除 |
 | 服务日志 | API/Agent 运行日志 tail、实时流、清空，支持内置切割 |
@@ -268,11 +268,11 @@ curl -fsSL https://raw.githubusercontent.com/luoye663/nxpanel/main/uninstall.sh 
 
 已安装支持在线更新的版本后，点击右上角 **程序版本**，在弹窗中选择稳定版或预览版并查看完整发布说明。**立即更新**只下载、验签和暂存；确认**重启并应用**后才切换面板，不重启站点 Nginx。旧版本需先安装一次支持在线更新的发行包或镜像；Docker 中删除并重建容器会恢复所选镜像自带的面板版本。
 
-首次启用、通道选择和失败恢复见[面板在线更新指南](docs/function/web-update.md)。官方发布和模块服务共用离线根，配置和换钥见[根签名与授权](docs/function/signing-trust.md)。
+首次启用、通道选择和失败恢复见[面板在线更新指南](docs/function/web-update.md)。官方发布和模块服务共用离线根，配置和换钥见[生成生产环境密钥与签发授权清单](docs/nginx-model/nginx-modules.md#生成生产环境密钥与签发授权清单)。
 
-使用国家／地区访问限制时，请先在 [Nginx 模块商店](docs/nginx-module-store-usage.md) 安装 GeoIP2。生产镜像不预装模块；正式模块统一由模块服务编译、试载和签名，Agent 验证产物及发布者签名的安装脚本后再安装。删除容器不会保留在线安装的模块。迁移已有规则请查看 [GeoIP2 升级与回滚](docs/access-policy.md#geoip2-升级与回滚)。
+使用国家／地区访问限制时，请先在 [Nginx 模块商店](docs/nginx-model/nginx-module-store-usage.md) 安装 GeoIP2。生产镜像不预装模块；正式模块统一由模块服务编译、试载和签名，Agent 验签后以声明式流程加载，不执行远程脚本。删除容器不会保留在线安装的模块。迁移已有规则请查看 [GeoIP2 升级与回滚](docs/access-policy.md#geoip2-升级与回滚)。
 
-维护者请参阅[模块服务部署](docs/nginx-module-store-deployment.md)及[模块发布与联调](docs/function/nginx-modules.md)。
+维护者请参阅[模块服务部署](docs/nginx-model/nginx-module-store-deployment.md)及[模块发布与联调](docs/nginx-model/nginx-modules.md)。
 
 > 如果系统中已有 Nginx/OpenResty，那么在安装完 NxPanel 后，需要到 Nginx 管理页面，依次点击 检测 Nginx、安装 Include 入口 这2个按钮。
 
@@ -387,18 +387,42 @@ sudo bash scripts/nginx-install/install.sh --openresty --non-interactive
 
 正式版本使用 GitHub Actions 的 build-first、tag-last 流程发布。发布必须绑定 `main` 上已通过 CI 的精确提交；二进制包和容器镜像全部构建成功后，才会发布 GitHub Release 并创建版本 tag。
 
-### 发布正式版本
+### 编译期注入根公钥与模块构建服务 URL
 
-1. 确保目标提交已合并到 `main`，且该提交的 `CI` push workflow 已成功。
-2. 打开 GitHub 仓库的 `Actions` 页面，选择 `Release`，点击 `Run workflow`。
-3. 选择 `main` 分支，输入 `vX.Y.Z` 形式的稳定版本号并启动。
+NxPanel 通过 Go 编译期 `-ldflags -X`（以及 Docker 构建期 `--build-arg`）将以下两个公开配置内置到发行二进制和镜像中（定义见 [Makefile](Makefile)）：
+
+| 变量名 | 注入目标 | 说明 |
+|---|---|---|
+| `NXPANEL_ROOT_PUBLIC_KEY` | `internal/trust.RootPublicKey`（`api`、`agent`、`updater`） | 根公钥完整一行（`key-id:BASE64`，来自 `keys/root/trust.pub`），用于验签在线更新与模块目录授权清单。**只能编译期写死，不可被运行期覆盖。** |
+| `NXPANEL_MODULE_STORE_URL` | `internal/nginxmodule.StoreURL`（`agent`） | 模块构建服务的 HTTPS 根地址（例如 `https://modules.example.com`，不带 `/v1/`）。留空时面板不会回退到 GitHub；用户仍可在 Agent 运行时用同名环境变量覆盖。 |
+
+密钥生成与离线签发 `trust.json` 见[生成生产环境密钥与签发授权清单](docs/nginx-model/nginx-modules.md#生成生产环境密钥与签发授权清单)。
+
+### 发布正式版本（GitHub Actions）
+
+1. 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables**（注意是公开的 **Repository Variables**，不是 Secrets）配置：
+   - `NXPANEL_ROOT_PUBLIC_KEY`（**必填**，未配置时工作流会直接中止发布）
+   - `NXPANEL_MODULE_STORE_URL`（模块构建服务 HTTPS 根地址，例如 `https://modules.example.com`）
+   - 如需启用在线更新签名，另在受保护的 `release-signing` 环境 **Secrets** 中配置 `NXPANEL_UPDATE_SIGNING_KEYS`。
+2. 确保目标提交已合并到 `main`，且该提交的 `CI` push workflow 已成功。
+3. 打开 GitHub 仓库的 `Actions` 页面，选择 `Release`，点击 `Run workflow`。
+4. 选择 `main` 分支，输入 `vX.Y.Z` 形式的稳定版本号并启动。工作流会自动将上述变量传给 `make release`、`make release-update-arm64` 以及 `docker/Dockerfile.nginx`、`docker/Dockerfile.openresty` 的 `build-args`。
 
 如果构建、网络、registry 或资产上传暂时失败，在原 workflow run 上使用 `Re-run failed jobs`。不要删除或移动已发布的 tag；已发布版本需修复时应发布新的 patch 版本。当启用 GHCR 或 Docker Hub 推送时，镜像可能在 GitHub Release 最终发布前短暂可见。
 
-### 本地生成 release 包
+### 本地生成 release 包与镜像
+
+本地打包前先通过环境变量导出根公钥和模块构建服务地址（若未导出，`Makefile` 不会报错，但产出的包将不含内置根公钥与默认模块服务地址）：
 
 ```bash
-make release
+export NXPANEL_ROOT_PUBLIC_KEY="$(cat ./keys/root/trust.pub)"
+export NXPANEL_MODULE_STORE_URL="https://modules.example.com"
+
+# 生成宿主机发布包（内置根公钥与模块服务地址）
+make release VERSION=v1.0.0
+
+# 如需同时构建 Docker 镜像（自动作为 --build-arg 传入 Dockerfile）
+make docker-build VERSION=v1.0.0
 ```
 
 产物位置：
