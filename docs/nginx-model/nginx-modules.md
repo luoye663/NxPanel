@@ -157,7 +157,7 @@ bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-f
    > `version` 保持 `1`；每次更新清单时 `sequence` 必须严格递增（防回滚）；未显式指定 `issued_at`/`expires_at` 时默认从签名起有效 180 天。
 
 3. **分发与导入产出文件**：
-   - `./keys/root/trust.pub` → 作为 `NXPANEL_ROOT_PUBLIC_KEY`（搭配模块构建服务地址 `NXPANEL_MODULE_STORE_URL`）编译进 NxPanel 发行版与 `nginx-module-builder` 镜像，注入方式见 [README.md — Release 流程](../../README.md#release-流程)。
+   - `./keys/root/trust.pub` → 作为 `NXPANEL_ROOT_PUBLIC_KEY`（搭配模块构建服务地址 `NXPANEL_MODULE_STORE_URL`）编译进 NxPanel 发行版与 `nginx-module-builder` 镜像，注入方式见[构建与 Release 流程](../dev/release.md#编译期注入配置)。
    - `./keys/update/signing.key` → 写入主仓库受保护的 `release-signing` 环境 Secret（`NXPANEL_UPDATE_SIGNING_KEYS`）；面板在线更新需将 `trust-signed/trust.json` 与 `trust.sig` 提交到主仓库 `catalog/trust/`。
    - `./keys/module-build/signing.key` → 部署构建服务时通过 `./deploy.sh --signing-key` 交给无网络 `signer` 容器。
    - `./keys/trust-signed/trust.json` 与 `trust.sig` → 登录构建服务 `/admin/?tab=trust`，点击 **「更新根签授权清单」** 粘贴提交，验签入库后通过 `/v1/trust.json` 对外分发（也支持 CLI `nginx-module-builder import <dir>`）。

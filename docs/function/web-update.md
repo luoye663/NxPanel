@@ -22,7 +22,7 @@
 
 ### 宿主机安装
 
-1. 从旧版迁移时，下载一次支持在线更新的发行包，按 [README 安装说明](../../README.md#二进制模式安装-nxpanel)覆盖安装，保留原有数据和配置。
+1. 从旧版迁移时，下载一次支持在线更新的发行包，按[安装与部署指南](../guide/installation.md#二进制模式宿主机直装)覆盖安装，保留原有数据和配置。
 2. 安装完成后，由 `nxpanel-updater.service` 与原有面板服务协作。后续面板更新可以在网页内完成。
 
 在线更新替换 API、Agent 两个二进制，前端和默认渲染模板随二进制更新。生效的 YAML、Nginx 配置、站点、证书和显式配置的自定义模板会保留；数据库仍按版本迁移。覆盖安装时，与新发行包不同的旧默认模板会保留到安装目录的 `templates-local`；审核后可移走该目录，启用新的默认模板。
@@ -64,7 +64,7 @@
    ```
 
 2. 将更新密钥的 `trust.pub` 填入[根签授权清单](../nginx-model/nginx-modules.md#生成生产环境密钥与签发授权清单)的 `update_keys`。GitHub 仓库变量 `NXPANEL_ROOT_PUBLIC_KEY` 填根公钥；受保护的 `release-signing` 环境机密 `NXPANEL_UPDATE_SIGNING_KEYS` 填更新密钥的 `signing.key`。将环境限制到 `main` 并要求审核；私钥不提交到仓库，不进入镜像或普通 CI。
-3. 按 [Release 流程](../../README.md#release-流程)发起发布。正式版使用 `vX.Y.Z`；预发布版使用 `vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`，不会覆盖稳定镜像标签。发布保留完整安装包，另为两个 Linux 架构生成签名更新包。API 从主仓库获取最新授权并预检；更新器独立验签、拒绝回退，并在暂存和启用时检查授权。两者都不依赖模块服务。
+3. 按[构建与 Release 流程](../dev/release.md)发起发布。正式版使用 `vX.Y.Z`；预发布版使用 `vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`，不会覆盖稳定镜像标签。发布保留完整安装包，另为两个 Linux 架构生成签名更新包。API 从主仓库获取最新授权并预检；更新器独立验签、拒绝回退，并在暂存和启用时检查授权。两者都不依赖模块服务。
 
 轮换日常更新密钥无需换基线：先发布含新旧公钥的清单，再切换签发，最后移除旧公钥。启用更新需要能重新获取授权；撤销或过期的暂存包不能启用。更新器本身不通过面板升级，旧信任协议或更换根时须手动安装新基线。
 
@@ -93,7 +93,7 @@ make update-fixture
      nginx:alpine
    ```
 
-2. 在另一个终端运行 `curl -fsS http://127.0.0.1:18080/index.json`，确认返回索引。按 [源码构建说明](../../README.md#从源码构建)准备 `configs/config.yaml`，确认 `upgrade.enabled: true`，并另开终端启动 Agent。
+2. 在另一个终端运行 `curl -fsS http://127.0.0.1:18080/index.json`，确认返回索引。按[源码构建说明](../dev/development.md#从源码构建并启动)准备 `configs/config.yaml`，确认 `upgrade.enabled: true`，并另开终端启动 Agent。
 3. 在仓库根目录启动开发 API：
 
    ```sh

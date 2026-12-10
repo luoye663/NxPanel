@@ -9,9 +9,21 @@
 3. 等待预检。如果构建服务已有适配当前运行时的签名成品，点击 **确认安装**；如果提示「需构建」，按[按需构建](#按需构建)操作。
 4. 等待安装任务成功，模块显示「已启用」。构建成功不等于安装成功；Agent 会重新验签，在本机试载并检查配置，通过后才平滑重载。
 
-> 正式模块采用纯声明式安装：Agent 独立验证根公钥、目录签名和构建产物 `.so` 签名，**不下载也不执行任何远程安装或卸载脚本**。若试载提示缺少模块声明的运行库，Agent 仅从现有系统官方源安装经签名的依赖包。Docker 部署中，运行库和模块装在 NxPanel 容器内，不装到宿主机。
+> 正式模块全程采用[声明式安装](#什么是声明式安装)，**不下载也不执行任何远程安装或卸载脚本**。
 
 以 **GeoIP2** 为例，安装成功后还需在 **面板设置 → GeoIP** 安装 MMDB，再在站点访问限制中配置地域规则。单独安装 GeoIP2 不会下载数据库或自动启用规则。参见[访问限制和地域规则](../access-policy.md#geoip2-升级与回滚)。
+
+## 什么是声明式安装
+
+传统的模块或插件安装方式通常由远程下发 `install.sh` / `uninstall.sh`，并在本机以 root 权限直接执行脚本；一旦脚本被篡改，就可能在服务器上执行任意命令。
+
+NxPanel 采用**声明式安装**：远程服务**不提供任何可执行脚本**，只提供经过签名的静态数据清单（声明模块元信息、`.so` 文件哈希及所需系统运行库）和签名后的 `.so` 产物。所有安装与卸载动作都由本机 `nxpanel-agent` 内置且开源的固定逻辑完成：
+
+- **独立验签**：Agent 逐级校验内置根公钥、目录签名与 `.so` 产物签名，拒绝未授权或被篡改的文件。
+- **官方源补齐依赖**：若试载提示缺少清单声明的运行库，Agent 仅通过当前系统已配置的官方软件源安装依赖包。
+- **试载后生效**：在本机试载模块并完成 `nginx -t` 校验后，才写入配置并平滑重载 Nginx。
+
+> Docker 部署中，运行库和动态模块均安装在 NxPanel 容器内，不会修改宿主机环境。
 
 ## 按需构建
 
@@ -35,7 +47,7 @@
 NXPANEL_MODULE_STORE_URL=https://modules.example.com
 ```
 
-地址只能是受信任的 HTTPS 源站，不加 `/v1/` 或其他子路径。覆盖服务地址不会替换 Agent 内置的根公钥，服务必须提供由同一根签发的授权清单与目录。Agent 不直连 GitHub：源码归档由运营方手动同步并经维护者本地私钥签入目录，`.so` 由构建服务自行编译并签名。
+地址只能是受信任的 HTTPS 源站。覆盖服务地址不会替换 Agent 内置的根公钥，服务必须提供由同一根签发的授权清单与目录。Agent 不直连 GitHub：源码归档由运营方手动同步并经维护者本地私钥签入目录，`.so` 由构建服务自行编译并签名。
 
 - **宿主机（systemd）**：把变量保存到仅 root 可读的 `/etc/nxpanel-module-store.env`（`0600`）。执行 `sudo systemctl edit nxpanel-agent`，在 `[Service]` 下添加 `EnvironmentFile=/etc/nxpanel-module-store.env`，再执行 `sudo systemctl restart nxpanel-agent`。
 - **Docker Compose**：在 NxPanel 部署目录的 `.env` 中设置变量；确认使用支持这些变量的 Compose 模板。改环境变量需要重建容器，不是 `docker restart`。若已有在线安装的模块，先按下一节的步骤处理，再用原 profile 执行 `docker compose --profile nginx up -d` 或 `docker compose --profile openresty up -d`。
@@ -44,7 +56,7 @@ NXPANEL_MODULE_STORE_URL=https://modules.example.com
 
 制作 NxPanel 发行版时，可在二进制和 Docker 镜像的构建环境中用 `NXPANEL_MODULE_STORE_URL` 内置 HTTPS 源站；`NXPANEL_ROOT_PUBLIC_KEY` 与构建服务镜像使用同一根公钥。
 
-Agent 运行时填写了有效地址就使用该地址；留空则使用发行版内置地址。两处都未配置时，在线目录显示「未配置官方模块服务地址」，没有默认域名，也不回退到 GitHub。运行时填写的非空地址无效时，也不会回退到内置地址。例如，配置 `https://modules.example.com` 后，Agent 会请求 `https://modules.example.com/v1/trust.json`。
+Agent 运行时填写了有效地址就使用该地址；留空则使用发行版内置地址。两处都未配置时，在线目录显示「未配置官方模块服务地址」。运行时填写的非空地址无效时，也不会回退到内置地址。例如，配置 `https://modules.example.com` 后，Agent 会请求 `https://modules.example.com/v1/trust.json`。
 
 ## 卸载、升级和排查
 
