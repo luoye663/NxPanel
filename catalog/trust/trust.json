@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "sequence": 1,
+  "issued_at": "2026-12-10T16:44:54Z",
+  "expires_at": "2027-06-08T16:44:54Z",
+  "update_keys": "release-1:Gh+4sBo3KfCG2yaFqShmONTbcjmPSBGmwTusNQd9/M8=",
+  "catalog_keys": "catalog-1:T6dw2rCkaoT8JcsUyymNAX59Q3snmb11kQMUeMQFyw4=",
+  "build_keys": "module-build-1:EAdcRp0Ab7fLrA88m5RP37QE1AqOc0+ZTp8astbevl0="
+}
