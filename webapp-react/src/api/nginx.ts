@@ -107,12 +107,32 @@ export interface NginxModuleReleases {
   next_page?: number
 }
 
+export interface NginxModulePreflightDeps {
+  shared_lib: string
+  packages?: string[]
+  manager?: string
+  installed: boolean
+}
+
 export interface NginxModulePreflight {
   tag: string
   version?: string
   runtime?: string
+  os?: string
+  arch?: string
+  symbol?: string
+  asset_size?: number
+  asset_sha256?: string
+  runtime_deps?: NginxModulePreflightDeps
   confirmation?: string
   reason?: string
+  build?: NginxModuleBuild
+}
+
+export interface NginxModuleBuild {
+  state: 'missing' | 'pending_approval' | 'queued' | 'building' | 'ready' | 'failed' | 'unsupported'
+  message?: string
+  can_submit?: boolean
 }
 
 export interface NginxModuleJob {
@@ -141,6 +161,10 @@ export function getNginxModuleReleases(id: string, page: number): Promise<NginxM
 
 export function getNginxModulePreflight(id: string, tag: string): Promise<NginxModulePreflight> {
   return get('/nginx/modules/preflight', { params: { id, tag }, timeout: 26_000 })
+}
+
+export function requestNginxModuleBuild(id: string, tag: string): Promise<NginxModuleBuild> {
+  return post('/nginx/modules/build', { id, tag }, { timeout: 26_000 })
 }
 
 export function installNginxModule(id: string, tag: string, confirmation: string): Promise<NginxModuleJob> {
