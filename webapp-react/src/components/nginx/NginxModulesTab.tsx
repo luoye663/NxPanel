@@ -2,7 +2,7 @@ import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Select, Stack, Text
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { geoAccessKeys } from '@/api/geoAccess'
-import { getNginxModuleJob, getNginxModulePreflight, getNginxModuleReleases, getNginxModules, installNginxModule, uninstallNginxModule } from '@/api/nginx'
+import { getNginxModuleJob, getNginxModulePreflight, getNginxModuleReleases, getNginxModules, installNginxModule, requestNginxModuleBuild, uninstallNginxModule } from '@/api/nginx'
 import type { NginxModule } from '@/api/nginx'
 import { ErrorAlert } from '@/components/common/ErrorAlert'
 import { SectionCard } from '@/components/common/SectionCard'
@@ -22,6 +22,7 @@ export function NginxModulesTab() {
   const [installModule, setInstallModule] = useState<NginxModule>()
   const handledJob = useRef<string>(undefined)
   const list = useQuery({ queryKey: modulesKey, queryFn: () => getNginxModules(), retry: false, staleTime: 0,
+    refetchOnWindowFocus: false,
     refetchInterval: (query) => query.state.data?.busy ? 2_000 : false })
   const refresh = useMutation({ mutationFn: () => getNginxModules(true), onSuccess: (result) => client.setQueryData(modulesKey, result) })
   const latest = list.data?.latest_job
@@ -64,7 +65,7 @@ export function NginxModulesTab() {
     if (!confirmation) return
     confirmDanger({
       title: `卸载 ${module.name}`, confirmLabel: '卸载',
-      message: `将以 root 执行 ${module.name} 的已签名卸载脚本。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
+      message: `将移除 ${module.name} 的模块加载配置并平滑重载 Nginx。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
       onConfirm: async () => { await change.mutateAsync({ id: module.id, confirmation }) },
     })
   }
@@ -74,7 +75,7 @@ export function NginxModulesTab() {
   return (
     <Stack gap="md">
       <Group justify="space-between">
-        <Text size="sm" c="dimmed">{list.data?.test_feed ? '当前使用本地测试源，仅用于联调。' : '模块从 NxPanel 索引发现；选择版本后，Agent 验证对应仓库的 Release 和运行时兼容性。'}</Text>
+        <Text size="sm" c="dimmed">{list.data?.test_feed ? '当前使用本地测试源，仅用于联调。' : '正式模块由构建服务编译并签名；Agent 验签后以声明式流程加载，不执行远程脚本。'}</Text>
         <Button variant="default" size="xs" loading={list.isFetching || refresh.isPending} onClick={() => refresh.mutate()}>刷新在线目录</Button>
       </Group>
       {list.isLoading ? <Loader size="sm" /> : null}
@@ -104,15 +105,23 @@ export function NginxModulesTab() {
           </Stack>
         </SectionCard>
       ))}
-      {installModule ? <ModuleInstallDialog key={installModule.id} module={installModule} busy={changing} submitting={change.isPending}
+      {installModule ? <ModuleInstallDialog key={installModule.id} module={installModule} testFeed={!!list.data?.test_feed} busy={changing} submitting={change.isPending}
         error={change.error} onClose={() => setInstallModule(undefined)}
         onInstall={(tag, confirmation) => change.mutate({ id: installModule.id, tag, confirmation })} /> : null}
     </Stack>
   )
 }
 
-function ModuleInstallDialog({ module, busy, submitting, error, onClose, onInstall }: {
+function formatModuleBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+}
+
+function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClose, onInstall }: {
   module: NginxModule
+  testFeed: boolean
   busy: boolean
   submitting: boolean
   error: Error | null
@@ -122,33 +131,101 @@ function ModuleInstallDialog({ module, busy, submitting, error, onClose, onInsta
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
   const releases = useInfiniteQuery({
     queryKey: ['nginx', 'module-releases', module.id], queryFn: ({ pageParam }) => getNginxModuleReleases(module.id, pageParam),
-    initialPageParam: 1, getNextPageParam: (page) => page.next_page, retry: false,
+    initialPageParam: 1, getNextPageParam: (page) => page.next_page, retry: false, refetchOnWindowFocus: false,
   })
   const latest = releases.data?.pages[0]?.latest
   const tag = selectedTag ?? latest
   const tags = [...new Set(releases.data?.pages.flatMap((page) => page.tags) ?? [])]
   const preflight = useQuery({
     queryKey: ['nginx', 'module-preflight', module.id, tag], queryFn: () => getNginxModulePreflight(module.id, tag!),
-    enabled: !!tag && !releases.isPending, retry: false,
+    enabled: !!tag && !releases.isPending, retry: false, refetchOnWindowFocus: false,
+    refetchInterval: (query) => {
+      const state = query.state.data?.build?.state
+      if (state === 'queued' || state === 'building') return 5_000
+      if (state === 'pending_approval') return 10_000
+      return false
+    },
   })
-  const confirmation = preflight.data?.confirmation
+  const build = useMutation({ mutationFn: (version: string) => requestNginxModuleBuild(module.id, version), onSuccess: () => { void preflight.refetch() } })
+  const data = preflight.isError ? undefined : preflight.data
+  const buildStatus = data?.build
+  const buildLabels = { missing: '需构建', pending_approval: '等待管理员审核', queued: '构建排队中', building: '构建中', ready: '已构建', failed: '构建失败', unsupported: '需适配后构建' }
+  const confirmation = data?.confirmation
+  const runtimeDeps = data?.runtime_deps
+  const assetSizeText = formatModuleBytes(data?.asset_size)
+
   return (
     <Modal opened title={`安装 ${module.name}`} onClose={onClose} closeOnClickOutside={!submitting} closeOnEscape={!submitting} withCloseButton={!submitting}>
       <Stack gap="sm">
         {releases.isPending ? <Loader size="sm" /> : null}
-        {releases.isError ? <><ErrorAlert error={releases.error} title="无法读取模块 Release" /><Button variant="default" onClick={() => void releases.refetch()}>重试</Button></> : null}
-        {tags.length ? <Select label="Release 版本" placeholder="选择要安装的版本" value={tag ?? null}
-          onChange={setSelectedTag} disabled={submitting} searchable allowDeselect={false}
+        {releases.isError && !tags.length ? <><ErrorAlert error={releases.error} title="无法读取模块 Release" /><Button variant="default" onClick={() => void releases.refetch()}>重试</Button></> : null}
+        {tags.length ? <Select label={testFeed ? '测试版本' : '源码版本'} placeholder="选择要安装的版本" value={tag ?? null}
+          onChange={(value) => { build.reset(); setSelectedTag(value) }} disabled={submitting || build.isPending} searchable allowDeselect={false}
           data={tags.map((value) => ({ value, label: value === latest ? `${value}（最新正式版）` : value }))} /> : null}
-        {!releases.isPending && !releases.isError && !tags.length ? <Text size="sm">未找到正式 Release。</Text> : null}
+        {!releases.isPending && !releases.isError && !tags.length ? <Text size="sm">{testFeed ? '未找到测试版本。' : '未找到正式源码版本。'}</Text> : null}
         {releases.hasNextPage ? <Button variant="default" disabled={submitting} loading={releases.isFetchingNextPage}
           onClick={() => void releases.fetchNextPage()}>加载更早版本</Button> : null}
-        {preflight.isFetching ? <Text size="sm">正在验证签名及运行时兼容性…</Text> : null}
-        {preflight.isError ? <><ErrorAlert error={preflight.error} title="模块预检失败" /><Button variant="default" onClick={() => void preflight.refetch()}>重新检查</Button></> : null}
-        {preflight.data?.reason ? <><Alert color="yellow" title="此版本不可安装">{preflight.data.reason}</Alert><Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button></> : null}
-        {confirmation ? <Alert color="orange" title={`确认安装 ${preflight.data?.version}（${tag}）`}>
-          将在 {preflight.data?.runtime || '当前 Nginx 实例'} 上以 root 执行已签名脚本。脚本可安装依赖、修改配置并重载 Nginx。
-        </Alert> : null}
+
+        {preflight.isFetching ? <Text size="sm" c="dimmed">正在验证签名及运行时兼容性…</Text> : null}
+
+        {preflight.isError ? (
+          <>
+            <ErrorAlert error={preflight.error} title="模块预检失败" />
+            <Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button>
+          </>
+        ) : confirmation ? (
+          <Alert color="orange" title={`确认安装 ${data?.version || tag}${data?.version && data.version !== tag ? `（${tag}）` : ''}`}>
+            <Stack gap={6}>
+              <Text size="sm">
+                <strong>目标环境：</strong>
+                {data?.runtime || '当前 Nginx 实例'}
+                {data?.os ? `（${data.os}${data.arch ? ` / ${data.arch}` : ''}）` : ''}
+              </Text>
+              {data?.symbol ? (
+                <Text size="sm">
+                  <strong>待加载模块：</strong>
+                  <code>{data.symbol}.so</code>
+                  {assetSizeText ? ` · ${assetSizeText}` : ''}
+                  {data.asset_sha256 ? ` · SHA-256 ${data.asset_sha256.slice(0, 12)}…` : ''}
+                </Text>
+              ) : null}
+              <Text size="sm">
+                <strong>系统运行库依赖：</strong>
+                {runtimeDeps ? (
+                  runtimeDeps.installed ? (
+                    <>声明依赖 <code>{runtimeDeps.shared_lib}</code>（当前系统已检测到，预计无需安装额外软件包）。</>
+                  ) : runtimeDeps.packages?.length ? (
+                    <>当前未检测到 <code>{runtimeDeps.shared_lib}</code>，安装时将通过 <code>{runtimeDeps.manager || '系统包管理器'}</code> 从系统官方源自动安装：<code>{runtimeDeps.packages.join(', ')}</code>。</>
+                  ) : (
+                    <>声明依赖 <code>{runtimeDeps.shared_lib}</code>，但当前系统未配置自动安装包；如试载缺少该库需手动从系统官方源安装。</>
+                  )
+                ) : (
+                  '无额外系统运行库依赖。'
+                )}
+              </Text>
+              <Text size="xs" c="dimmed">
+                安装前会再次校验签名并在隔离配置中执行 nginx -t 试载，通过后写入托管配置并平滑重载 Nginx；全程不下载、不执行任何远程脚本。
+              </Text>
+            </Stack>
+          </Alert>
+        ) : buildStatus ? (
+          <>
+            <Alert color={buildStatus.state === 'failed' ? 'red' : buildStatus.state === 'pending_approval' ? 'yellow' : 'blue'} title={buildLabels[buildStatus.state]}>
+              {buildStatus.message}
+            </Alert>
+            {buildStatus.can_submit && tag ? (
+              <Button variant="light" loading={build.isPending} onClick={() => build.mutate(tag)}>申请构建</Button>
+            ) : null}
+            {build.isError ? <ErrorAlert error={build.error} title="构建请求未受理" /> : null}
+            <Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button>
+          </>
+        ) : data?.reason ? (
+          <>
+            <Alert color="yellow" title="此版本不可安装">{data.reason}</Alert>
+            <Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button>
+          </>
+        ) : null}
+
         {error ? <ErrorAlert error={error} title="无法开始安装" /> : null}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose} disabled={submitting}>取消</Button>

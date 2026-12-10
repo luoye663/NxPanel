@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/luoye663/nxpanel/internal/trust"
 	"github.com/luoye663/nxpanel/internal/update"
 )
 
@@ -21,26 +22,23 @@ const (
 	GeoIP2          = "geoip2"
 	Filename        = "ngx_http_geoip2_module.so"
 	Symbol          = "ngx_http_geoip2_module"
-	IndexName       = "modules.json"
-	IndexSigName    = "modules.sig.json"
-	IndexPath       = "catalog/nginx-modules/"
-	ManifestName    = "module-release.json"
-	ManifestSig     = "module-release.sig.json"
-	IndexPurpose    = "nxpanel-nginx-module-index/v1"
-	ReleasePurpose  = "nxpanel-nginx-module-release/v1"
+	CatalogName     = "catalog.json"
+	CatalogSigName  = "catalog.sig"
+	CatalogPurpose  = "nxpanel-module-catalog/v1"
 	DynamicKind     = "nginx_dynamic_so"
-	Protocol        = 1
 	MaxModules      = 32
+	MaxReleases     = 64
+	MaxCatalog      = 512 << 10
 	MaxEnvelope     = 128 << 10
+	MaxSig          = 512
 	MaxAsset        = 4 << 20
-	MaxScript       = 128 << 10
-	ScriptTimeout   = 5 * time.Minute
+	MaxPackagesOS   = 16
+	MaxPackagesItem = 4
+	CatalogLifetime = 180 * 24 * time.Hour
 	ActionTimeout   = 6 * time.Minute
 	ReleasePageSize = 20
 	MaxReleasePage  = 100
 )
-
-var TrustKeys string
 
 type Target struct {
 	OS             string `json:"os"`
@@ -50,64 +48,75 @@ type Target struct {
 	BinarySHA256   string `json:"binary_sha256"`
 }
 
-type Release struct {
-	Repository string `json:"repository"`
-	Tag        string `json:"tag"`
+type RuntimeDeps struct {
+	SharedLib string              `json:"shared_lib"`
+	Packages  map[string][]string `json:"packages"`
 }
 
-type Script struct {
+type SourceArchive struct {
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
 }
 
+type Asset struct {
+	Module        string          `json:"module"`
+	Version       string          `json:"version"`
+	Target        Target          `json:"target"`
+	Compatibility []Compatibility `json:"compatibility,omitempty"`
+	Name          string          `json:"name"`
+	Size          int64           `json:"size"`
+	SHA256        string          `json:"sha256"`
+}
+
+type CatalogRelease struct {
+	Tag         string         `json:"tag"`
+	PublishedAt time.Time      `json:"published_at"`
+	Source      *SourceArchive `json:"source,omitempty"`
+	Assets      []Asset        `json:"assets,omitempty"`
+}
+
+type CatalogModule struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Repository  string           `json:"repository,omitempty"`
+	Symbol      string           `json:"symbol"`
+	RuntimeDeps *RuntimeDeps     `json:"runtime_deps,omitempty"`
+	Releases    []CatalogRelease `json:"releases"`
+}
+
+type Catalog struct {
+	Version   int             `json:"version"`
+	Sequence  uint64          `json:"sequence"`
+	IssuedAt  time.Time       `json:"issued_at"`
+	ExpiresAt time.Time       `json:"expires_at"`
+	Modules   []CatalogModule `json:"modules"`
+}
+
 type Module struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Kind        string  `json:"kind"`
-	Symbol      string  `json:"symbol,omitempty"`
-	Release     Release `json:"release"`
-	Install     Script  `json:"install"`
-	Uninstall   Script  `json:"uninstall"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Repository  string       `json:"repository,omitempty"`
+	Kind        string       `json:"kind"`
+	Symbol      string       `json:"symbol,omitempty"`
+	RuntimeDeps *RuntimeDeps `json:"runtime_deps,omitempty"`
 }
 
 func GeoIP2Module() Module {
-	return Module{ID: GeoIP2, Name: "GeoIP2（HTTP）", Description: "使用 MaxMind MMDB 查询客户端国家或地区。数据库在 GeoIP 设置中单独管理。", Kind: DynamicKind, Symbol: Symbol}
-}
-
-type Asset struct {
-	Module  string `json:"module"`
-	Version string `json:"version"`
-	Target  Target `json:"target"`
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	SHA256  string `json:"sha256"`
-}
-
-type Manifest struct {
-	Protocol int     `json:"protocol"`
-	Module   Module  `json:"module"`
-	Assets   []Asset `json:"assets"`
-}
-
-type IndexEntry struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Repository  string `json:"repository"`
-	Symbol      string `json:"symbol"`
-	Keys        string `json:"keys"`
+	return Module{
+		ID:          GeoIP2,
+		Name:        "GeoIP2（HTTP）",
+		Description: "使用 MaxMind MMDB 查询客户端国家或地区。数据库在 GeoIP 设置中单独管理。",
+		Kind:        DynamicKind,
+		Symbol:      Symbol,
+	}
 }
 
 type Floor struct {
 	Sequence uint64 `json:"sequence"`
 	Digest   string `json:"digest"`
-}
-
-type IndexSignature struct {
-	Sequence   uint64            `json:"sequence"`
-	Signatures map[string]string `json:"signatures"`
 }
 
 var (
@@ -117,6 +126,9 @@ var (
 	tagPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 	osPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,23}:[a-z0-9][a-z0-9._-]{0,23}$`)
 	versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+~_-]{0,63}$`)
+	sharedLibRe    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}\.so(\.[0-9]+)*$`)
+	packageNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9+._-]{0,63}$`)
+	keyIDPattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 )
 
 func ValidDigest(value string) bool {
@@ -124,18 +136,13 @@ func ValidDigest(value string) bool {
 	return err == nil && len(digest) == sha256.Size && hex.EncodeToString(digest) == value
 }
 
-func ValidID(value string) bool                   { return idPattern.MatchString(value) }
-func ValidSymbol(value string) bool               { return symbolPattern.MatchString(value) }
-func ValidRepository(value string) bool           { return repoPattern.MatchString(value) }
-func ValidTag(value string) bool                  { return tagPattern.MatchString(value) }
-func AssetName(id, digest string) string          { return id + "-" + digest + ".so" }
-func ScriptName(id, action, digest string) string { return id + "-" + action + "-" + digest + ".sh" }
-func (script Script) valid(id, action string) bool {
-	return script.Size > 0 && script.Size <= MaxScript && ValidDigest(script.SHA256) && script.Name == ScriptName(id, action, script.SHA256)
-}
-func ReleaseURL(release Release, name string) string {
-	return "https://github.com/" + release.Repository + "/releases/download/" + release.Tag + "/" + name
-}
+func ValidID(value string) bool          { return idPattern.MatchString(value) }
+func ValidSymbol(value string) bool      { return symbolPattern.MatchString(value) }
+func ValidRepository(value string) bool  { return repoPattern.MatchString(value) }
+func ValidTag(value string) bool         { return tagPattern.MatchString(value) }
+func ValidSharedLib(value string) bool   { return sharedLibRe.MatchString(value) }
+func ValidPackageName(value string) bool { return packageNameRe.MatchString(value) }
+func AssetName(id, digest string) string { return id + "-" + digest + ".so" }
 
 func validText(value string, limit int) bool {
 	return strings.TrimSpace(value) == value && value != "" && len(value) <= limit && utf8.ValidString(value) && strings.IndexFunc(value, func(char rune) bool {
@@ -143,160 +150,253 @@ func validText(value string, limit int) bool {
 	}) == -1
 }
 
-func Keys(value, updateKeys string) (map[string]ed25519.PublicKey, error) {
-	keys, err := update.Keys(value)
-	if err != nil || len(keys) == 0 {
-		return nil, fmt.Errorf("未配置可信模块发布公钥")
-	}
-	other, err := update.Keys(updateKeys)
-	if err != nil {
-		return nil, err
-	}
-	for _, moduleKey := range keys {
-		for _, updateKey := range other {
-			if bytes.Equal(moduleKey, updateKey) {
-				return nil, fmt.Errorf("模块发布不得复用面板更新密钥")
-			}
-		}
-	}
-	return keys, nil
-}
-
-func sameKey(first, second map[string]ed25519.PublicKey) bool {
-	for _, key := range first {
-		for _, other := range second {
-			if bytes.Equal(key, other) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (entry IndexEntry) DisplayModule() Module {
-	return Module{ID: entry.ID, Name: entry.Name, Description: entry.Description, Kind: DynamicKind, Symbol: entry.Symbol, Release: Release{Repository: entry.Repository}}
-}
-
-func (entry IndexEntry) PublicKeys() (map[string]ed25519.PublicKey, error) {
-	keys, err := update.Keys(entry.Keys)
-	if err != nil || len(keys) == 0 || len(keys) > 8 {
-		return nil, fmt.Errorf("无效的模块发布公钥")
-	}
-	seen := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		if seen[string(key)] {
-			return nil, fmt.Errorf("重复的模块发布公钥")
-		}
-		seen[string(key)] = true
-	}
-	return keys, nil
-}
-
 func validIdentity(id, name, description, symbol string) bool {
 	return ValidID(id) && validText(name, 128) && validText(description, 768) && ValidSymbol(symbol) && (id == GeoIP2) == (symbol == Symbol)
 }
 
-func IndexPayload(raw []byte, sequence uint64) []byte {
-	return fmt.Appendf(nil, "%d\n%x", sequence, sha256.Sum256(raw))
-}
-
-func modulePurpose(purpose string, test bool) string {
-	if test {
-		return purpose + "/test"
+func (deps *RuntimeDeps) Validate() error {
+	if deps == nil {
+		return nil
 	}
-	return purpose
-}
-
-func VerifyIndex(raw, signature []byte, roots, updateKeys map[string]ed25519.PublicKey, floor Floor, test bool) ([]IndexEntry, Floor, error) {
-	var signed IndexSignature
-	if len(raw) > MaxEnvelope || len(signature) > MaxEnvelope || update.Decode(bytes.NewReader(signature), &signed) != nil || signed.Sequence == 0 {
-		return nil, floor, fmt.Errorf("无效的模块索引签名格式")
+	if !ValidSharedLib(deps.SharedLib) || len(deps.Packages) == 0 || len(deps.Packages) > MaxPackagesOS {
+		return fmt.Errorf("无效的模块运行库依赖声明")
 	}
-	signatures, err := json.Marshal(signed.Signatures)
-	if err != nil || update.VerifySignature(IndexPayload(raw, signed.Sequence), signatures, roots, modulePurpose(IndexPurpose, test)) != nil {
-		return nil, floor, fmt.Errorf("模块索引签名不可信")
-	}
-	next := Floor{Sequence: signed.Sequence, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))}
-	if next.Sequence < floor.Sequence || next.Sequence == floor.Sequence && next.Digest != floor.Digest {
-		return nil, floor, fmt.Errorf("模块索引版本回退或同序号内容变化")
-	}
-	var entries []IndexEntry
-	if update.Decode(bytes.NewReader(raw), &entries) != nil || entries == nil || len(entries) > MaxModules {
-		return nil, floor, fmt.Errorf("无效的模块索引")
-	}
-	ids, repos, symbols := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	used := make(map[string]ed25519.PublicKey)
-	for _, entry := range entries {
-		repo := strings.ToLower(entry.Repository)
-		keys, err := entry.PublicKeys()
-		if !validIdentity(entry.ID, entry.Name, entry.Description, entry.Symbol) || !ValidRepository(entry.Repository) || ids[entry.ID] || repos[repo] || symbols[entry.Symbol] ||
-			err != nil || sameKey(keys, roots) || sameKey(keys, updateKeys) || sameKey(keys, used) {
-			return nil, floor, fmt.Errorf("无效或重复的模块索引条目: %s", entry.ID)
+	for osID, pkgs := range deps.Packages {
+		if !osIDPattern.MatchString(osID) || len(pkgs) == 0 || len(pkgs) > MaxPackagesItem {
+			return fmt.Errorf("无效的系统依赖包声明: %s", osID)
 		}
-		ids[entry.ID], repos[repo], symbols[entry.Symbol] = true, true, true
-		for _, key := range keys {
-			used[string(key)] = key
+		seen := make(map[string]bool, len(pkgs))
+		for _, pkg := range pkgs {
+			if !ValidPackageName(pkg) || seen[pkg] {
+				return fmt.Errorf("无效或重复的系统依赖包名: %s", pkg)
+			}
+			seen[pkg] = true
 		}
-	}
-	return entries, next, nil
-}
-
-func Sign(payload []byte, keys map[string]ed25519.PrivateKey, purpose string, test bool) map[string]string {
-	result := make(map[string]string, len(keys))
-	message := update.SignatureMessage(modulePurpose(purpose, test), payload)
-	for id, key := range keys {
-		result[id] = base64.StdEncoding.EncodeToString(ed25519.Sign(key, message))
-	}
-	return result
-}
-
-func VerifyManifest(raw, signature []byte, entry IndexEntry, tag string, test bool) (Manifest, error) {
-	var manifest Manifest
-	keys, err := entry.PublicKeys()
-	if err != nil || update.VerifySignature(raw, signature, keys, modulePurpose(ReleasePurpose, test)) != nil {
-		return manifest, fmt.Errorf("模块 Release 签名不可信")
-	}
-	if err := update.Decode(bytes.NewReader(raw), &manifest); err != nil {
-		return manifest, fmt.Errorf("无效的模块 Release 清单")
-	}
-	if err := manifest.Validate(); err != nil {
-		return manifest, err
-	}
-	module := manifest.Module
-	if module.ID != entry.ID || module.Symbol != entry.Symbol || !strings.EqualFold(module.Release.Repository, entry.Repository) || module.Release.Tag != tag {
-		return manifest, fmt.Errorf("签名清单与登记的模块、仓库或版本不符")
-	}
-	return manifest, nil
-}
-
-func (manifest Manifest) Validate() error {
-	module := manifest.Module
-	if manifest.Protocol != Protocol || !validIdentity(module.ID, module.Name, module.Description, module.Symbol) || module.Kind != DynamicKind ||
-		!ValidRepository(module.Release.Repository) || !ValidTag(module.Release.Tag) || !module.Install.valid(module.ID, "install") ||
-		!module.Uninstall.valid(module.ID, "uninstall") || len(manifest.Assets) == 0 || len(manifest.Assets) > 128 {
-		return fmt.Errorf("无效的模块 Release 清单")
-	}
-	seen := make(map[Target]bool)
-	for _, asset := range manifest.Assets {
-		target := asset.Target
-		if asset.Module != module.ID || !update.ValidVersion(asset.Version) || asset.Version != manifest.Assets[0].Version || !osPattern.MatchString(target.OS) ||
-			target.Arch != "amd64" && target.Arch != "arm64" || target.Runtime != "nginx" && target.Runtime != "openresty" ||
-			!versionPattern.MatchString(target.RuntimeVersion) || !ValidDigest(target.BinarySHA256) || seen[target] ||
-			!ValidDigest(asset.SHA256) || asset.Name != AssetName(asset.Module, asset.SHA256) || asset.Size <= 0 || asset.Size > MaxAsset {
-			return fmt.Errorf("无效或重复的模块构建目标")
-		}
-		seen[target] = true
 	}
 	return nil
 }
 
-func (manifest Manifest) Match(target Target) (Asset, bool) {
-	for _, asset := range manifest.Assets {
-		if asset.Target == target {
-			return asset, true
+func (source *SourceArchive) valid(id string) bool {
+	return source != nil && ValidDigest(source.SHA256) && source.Name == SourceName(id, source.SHA256) && source.Size > 0 && source.Size <= MaxSource
+}
+
+func (release CatalogRelease) RequireSourceOnly() error {
+	if release.Source == nil || len(release.Assets) != 0 {
+		return fmt.Errorf("正式模块 Release 必须仅提供源码构建配方，不得包含预编译模块")
+	}
+	return nil
+}
+
+func (module CatalogModule) DisplayModule() Module {
+	return Module{
+		ID:          module.ID,
+		Name:        module.Name,
+		Description: module.Description,
+		Repository:  module.Repository,
+		Kind:        DynamicKind,
+		Symbol:      module.Symbol,
+		RuntimeDeps: module.RuntimeDeps,
+	}
+}
+
+func (module CatalogModule) Release(tag string) (CatalogRelease, bool) {
+	for _, release := range module.Releases {
+		if release.Tag == tag {
+			return release, true
 		}
 	}
-	return Asset{}, false
+	return CatalogRelease{}, false
+}
+
+func (catalog Catalog) Module(id string) (CatalogModule, bool) {
+	for _, module := range catalog.Modules {
+		if module.ID == id {
+			return module, true
+		}
+	}
+	return CatalogModule{}, false
+}
+
+func (catalog Catalog) RequireCurrent(now time.Time) error {
+	if now.Before(catalog.IssuedAt) || !now.Before(catalog.ExpiresAt) {
+		return fmt.Errorf("模块目录已过期或尚未生效")
+	}
+	return nil
+}
+
+func (catalog Catalog) Validate(allowAssets bool) error {
+	if catalog.Version != 1 || catalog.Sequence == 0 ||
+		catalog.IssuedAt.IsZero() || !catalog.ExpiresAt.After(catalog.IssuedAt) || catalog.ExpiresAt.Sub(catalog.IssuedAt) > CatalogLifetime ||
+		catalog.Modules == nil || len(catalog.Modules) > MaxModules {
+		return fmt.Errorf("无效的模块目录元数据")
+	}
+	ids, repos, symbols := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, module := range catalog.Modules {
+		if !validIdentity(module.ID, module.Name, module.Description, module.Symbol) ||
+			ids[module.ID] || symbols[module.Symbol] || module.Releases == nil || len(module.Releases) > MaxReleases {
+			return fmt.Errorf("无效或重复的模块条目: %s", module.ID)
+		}
+		if module.Repository != "" {
+			repo := strings.ToLower(module.Repository)
+			if !ValidRepository(module.Repository) || repos[repo] {
+				return fmt.Errorf("无效或重复的模块仓库: %s", module.Repository)
+			}
+			repos[repo] = true
+		}
+		if err := module.RuntimeDeps.Validate(); err != nil {
+			return err
+		}
+		ids[module.ID], symbols[module.Symbol] = true, true
+		tags := make(map[string]bool, len(module.Releases))
+		for _, release := range module.Releases {
+			if !ValidTag(release.Tag) || tags[release.Tag] || release.PublishedAt.IsZero() {
+				return fmt.Errorf("无效或重复的模块版本: %s@%s", module.ID, release.Tag)
+			}
+			tags[release.Tag] = true
+			if !allowAssets && len(release.Assets) != 0 {
+				return fmt.Errorf("正式模块目录不得包含预编译产物: %s@%s", module.ID, release.Tag)
+			}
+			if release.Source == nil && len(release.Assets) == 0 {
+				return fmt.Errorf("模块版本缺少源码或测试产物: %s@%s", module.ID, release.Tag)
+			}
+			if release.Source != nil && (!release.Source.valid(module.ID) || !update.ValidVersion(release.Tag)) {
+				return fmt.Errorf("无效的模块源码归档声明: %s@%s", module.ID, release.Tag)
+			}
+			if len(release.Assets) > 128 {
+				return fmt.Errorf("模块产物数量超出上限: %s@%s", module.ID, release.Tag)
+			}
+			seen := make(map[Target]bool)
+			for _, asset := range release.Assets {
+				target := asset.Target
+				if asset.Module != module.ID || !update.ValidVersion(asset.Version) || asset.Version != release.Tag ||
+					!osPattern.MatchString(target.OS) || !validPlatform(target.Arch, target.Runtime) ||
+					!versionPattern.MatchString(target.RuntimeVersion) || !ValidDigest(target.BinarySHA256) ||
+					asset.Compatibility == nil && seen[target] ||
+					!ValidDigest(asset.SHA256) || asset.Name != AssetName(asset.Module, asset.SHA256) ||
+					asset.Size <= 0 || asset.Size > MaxAsset {
+					return fmt.Errorf("无效或重复的模块构建目标: %s@%s", module.ID, release.Tag)
+				}
+				if err := validateCompatibility(asset.Compatibility); err != nil {
+					return err
+				}
+				if asset.Compatibility == nil {
+					seen[target] = true
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func CatalogMessage(sequence uint64, digest string, test bool) []byte {
+	purpose := CatalogPurpose
+	if test {
+		purpose += "/test"
+	}
+	return fmt.Appendf(nil, "%s\x00%d\n%s", purpose, sequence, digest)
+}
+
+func SignCatalogDigest(sequence uint64, digest, keyID string, private ed25519.PrivateKey, test bool) (string, error) {
+	if sequence == 0 || !ValidDigest(digest) || !keyIDPattern.MatchString(keyID) || len(private) != ed25519.PrivateKeySize {
+		return "", fmt.Errorf("无效的目录签名参数")
+	}
+	sig := ed25519.Sign(private, CatalogMessage(sequence, digest, test))
+	return keyID + ":" + base64.StdEncoding.EncodeToString(sig), nil
+}
+
+func SignCatalog(raw []byte, keyID string, private ed25519.PrivateKey, test bool) (string, error) {
+	if len(raw) == 0 || len(raw) > MaxCatalog {
+		return "", fmt.Errorf("模块目录超出大小限制")
+	}
+	var catalog Catalog
+	if err := update.Decode(bytes.NewReader(raw), &catalog); err != nil {
+		return "", fmt.Errorf("无效的模块目录 JSON")
+	}
+	if err := catalog.Validate(test); err != nil {
+		return "", err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	return SignCatalogDigest(catalog.Sequence, digest, keyID, private, test)
+}
+
+func parseCatalogSignature(raw []byte) (string, []byte, error) {
+	if len(raw) == 0 || len(raw) > MaxSig {
+		return "", nil, fmt.Errorf("无效的模块目录签名长度")
+	}
+	text := strings.TrimSpace(string(raw))
+	keyID, encoded, ok := strings.Cut(text, ":")
+	if !ok || !keyIDPattern.MatchString(keyID) {
+		return "", nil, fmt.Errorf("无效的模块目录签名格式")
+	}
+	sig, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(sig) != ed25519.SignatureSize || base64.StdEncoding.EncodeToString(sig) != encoded {
+		return "", nil, fmt.Errorf("无效的模块目录签名编码")
+	}
+	return keyID, sig, nil
+}
+
+func VerifyCatalog(raw, signature []byte, keys map[string]ed25519.PublicKey, floor Floor, now time.Time, test bool) (Catalog, Floor, error) {
+	if len(raw) == 0 || len(raw) > MaxCatalog {
+		return Catalog{}, floor, fmt.Errorf("模块目录超出大小限制")
+	}
+	keyID, sig, err := parseCatalogSignature(signature)
+	if err != nil {
+		return Catalog{}, floor, err
+	}
+	pub := keys[keyID]
+	if pub == nil {
+		return Catalog{}, floor, fmt.Errorf("模块目录签名公钥未授权")
+	}
+	var catalog Catalog
+	if err := update.Decode(bytes.NewReader(raw), &catalog); err != nil {
+		return Catalog{}, floor, fmt.Errorf("无效的模块目录 JSON")
+	}
+	if err := catalog.Validate(test); err != nil {
+		return Catalog{}, floor, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if !ed25519.Verify(pub, CatalogMessage(catalog.Sequence, digest, test), sig) {
+		return Catalog{}, floor, fmt.Errorf("模块目录签名不可信")
+	}
+	if now.Before(catalog.IssuedAt) {
+		return Catalog{}, floor, fmt.Errorf("模块目录尚未生效")
+	}
+	next := Floor{Sequence: catalog.Sequence, Digest: digest}
+	if next.Sequence < floor.Sequence || next.Sequence == floor.Sequence && next.Digest != floor.Digest {
+		return Catalog{}, floor, fmt.Errorf("模块目录版本回退或同序号内容变化")
+	}
+	return catalog, next, nil
+}
+
+func Keys(value, rootKeys string) (map[string]ed25519.PublicKey, error) {
+	keys, err := trust.Keys(value)
+	if err != nil || len(keys) == 0 {
+		return nil, fmt.Errorf("未配置可信模块目录公钥")
+	}
+	other, err := trust.Keys(rootKeys)
+	if err != nil {
+		return nil, err
+	}
+	for _, moduleKey := range keys {
+		for _, otherKey := range other {
+			if bytes.Equal(moduleKey, otherKey) {
+				return nil, fmt.Errorf("测试目录不得复用生产根公钥")
+			}
+		}
+	}
+	return keys, nil
+}
+
+func Sign(payload []byte, keys map[string]ed25519.PrivateKey, purpose string, test bool) map[string]string {
+	result := make(map[string]string, len(keys))
+	if test {
+		purpose += "/test"
+	}
+	message := update.SignatureMessage(purpose, payload)
+	for id, key := range keys {
+		result[id] = base64.StdEncoding.EncodeToString(ed25519.Sign(key, message))
+	}
+	return result
 }
 
 type Listing struct {
@@ -340,18 +440,48 @@ type ReleasePage struct {
 	NextPage int      `json:"next_page,omitempty"`
 }
 
+type PreflightDeps struct {
+	SharedLib string   `json:"shared_lib"`
+	Packages  []string `json:"packages,omitempty"`
+	Manager   string   `json:"manager,omitempty"`
+	Installed bool     `json:"installed"`
+}
+
 type Preflight struct {
-	Tag          string `json:"tag"`
-	Version      string `json:"version,omitempty"`
-	Runtime      string `json:"runtime,omitempty"`
-	Confirmation string `json:"confirmation,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	Tag          string         `json:"tag"`
+	Version      string         `json:"version,omitempty"`
+	Runtime      string         `json:"runtime,omitempty"`
+	OS           string         `json:"os,omitempty"`
+	Arch         string         `json:"arch,omitempty"`
+	Symbol       string         `json:"symbol,omitempty"`
+	AssetSize    int64          `json:"asset_size,omitempty"`
+	AssetSHA256  string         `json:"asset_sha256,omitempty"`
+	RuntimeDeps  *PreflightDeps `json:"runtime_deps,omitempty"`
+	Confirmation string         `json:"confirmation,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Build        *BuildStatus   `json:"build,omitempty"`
 }
 
 type Result struct {
-	State        string `json:"state"`
-	Message      string `json:"message,omitempty"`
-	ScriptSHA256 string `json:"script_sha256,omitempty"`
-	Version      string `json:"version,omitempty"`
-	ExitCode     *int   `json:"exit_code,omitempty"`
+	State       string `json:"state"`
+	Message     string `json:"message,omitempty"`
+	AssetSHA256 string `json:"asset_sha256,omitempty"`
+	Version     string `json:"version,omitempty"`
+}
+
+func WithDefaultCatalogValidity(raw []byte, now time.Time) ([]byte, error) {
+	var catalog Catalog
+	if err := update.Decode(bytes.NewReader(raw), &catalog); err != nil {
+		return nil, fmt.Errorf("无效的模块目录 JSON")
+	}
+	if !catalog.IssuedAt.IsZero() && !catalog.ExpiresAt.IsZero() {
+		return raw, nil
+	}
+	if catalog.IssuedAt.IsZero() {
+		catalog.IssuedAt = now.UTC().Truncate(time.Second)
+	}
+	if catalog.ExpiresAt.IsZero() {
+		catalog.ExpiresAt = catalog.IssuedAt.Add(CatalogLifetime)
+	}
+	return json.MarshalIndent(catalog, "", "  ")
 }

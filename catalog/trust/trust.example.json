@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "sequence": 1,
+  "update_keys": "release-1:REPLACE_WITH_UPDATE_PUBLIC_KEY",
+  "catalog_keys": "catalog-1:REPLACE_WITH_CATALOG_PUBLIC_KEY",
+  "build_keys": "module-build-1:REPLACE_WITH_BUILD_PUBLIC_KEY"
+}

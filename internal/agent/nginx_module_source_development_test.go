@@ -20,22 +20,22 @@ func TestDevelopmentModuleSourceConstraints(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "fixture:" + base64.StdEncoding.EncodeToString(public)
-	local := "http://127.0.0.1:18081/sub/" + nginxmodule.IndexName
-	alias := "http://module-feed/" + nginxmodule.IndexName
+	local := "http://127.0.0.1:18081/sub/" + nginxmodule.CatalogName
+	alias := "http://module-feed/" + nginxmodule.CatalogName
 	for _, test := range []struct {
 		feed, key string
 		container bool
 		wantErr   bool
 	}{
-		{local, key, false, false}, {alias, key, true, false}, {"http://[::1]/" + nginxmodule.IndexName, key, false, false},
+		{local, key, false, false}, {alias, key, true, false}, {"http://[::1]/" + nginxmodule.CatalogName, key, false, false},
 		{alias, key, false, true}, {local, "", false, true}, {"", key, false, true}, {local, "wrong", false, true},
-		{"http://host.invalid/" + nginxmodule.IndexName, key, true, true},
-		{"http://user@127.0.0.1/" + nginxmodule.IndexName, key, false, true},
-		{"http://127.0.0.1/../" + nginxmodule.IndexName, key, false, true},
+		{"http://host.invalid/" + nginxmodule.CatalogName, key, true, true},
+		{"http://user@127.0.0.1/" + nginxmodule.CatalogName, key, false, true},
+		{"http://127.0.0.1/../" + nginxmodule.CatalogName, key, false, true},
 		{local + "?test", key, false, true}, {local + "#test", key, false, true},
 	} {
 		source := parseModuleSource(test.feed, test.key, test.container)
-		if !source.test || (source.err != nil) != test.wantErr || source.stateDir() != moduleTestStateDir {
+		if !source.test || !source.fixture || (source.err != nil) != test.wantErr || source.stateDir() != moduleTestStateDir {
 			t.Errorf("unexpected settings for %q: %v", test.feed, source.err)
 		}
 	}
@@ -45,11 +45,20 @@ func TestDevelopmentModuleSourceConstraints(t *testing.T) {
 	if source := parseModuleSource(local, key, false); source.base != "http://127.0.0.1:18081/sub/" {
 		t.Fatalf("test assets not fetched beside catalog: %q", source.base)
 	}
+
+	// Local builder store test mode
+	store := parseTestStoreSource("http://127.0.0.1:8080", key, false)
+	if !store.test || store.fixture || store.err != nil || store.base != "http://127.0.0.1:8080/v1/" || store.rootKey != key {
+		t.Fatalf("unexpected test store source: %+v", store)
+	}
+	if bad := parseTestStoreSource("http://example.com:8080", key, false); bad.err == nil {
+		t.Fatal("accepted non-loopback test store")
+	}
 }
 
 func TestDevelopmentModuleFetchDoesNotFollowRedirects(t *testing.T) {
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/"+nginxmodule.IndexName {
+		if r.URL.Path == "/"+nginxmodule.CatalogName {
 			http.Redirect(w, r, "/target", http.StatusFound)
 			return
 		}
@@ -57,8 +66,8 @@ func TestDevelopmentModuleFetchDoesNotFollowRedirects(t *testing.T) {
 		_, _ = fmt.Fprint(w, "not a directory")
 	}))
 	defer fixture.Close()
-	source := moduleSource{test: true, base: fixture.URL + "/"}
-	if _, err := source.fetch(t.Context(), nginxmodule.IndexName, nginxmodule.MaxEnvelope); err == nil {
+	source := moduleSource{test: true, fixture: true, base: fixture.URL + "/"}
+	if _, err := source.fetch(t.Context(), nginxmodule.CatalogName, nginxmodule.MaxCatalog); err == nil {
 		t.Fatal("accepted a redirected module catalog")
 	}
 }
