@@ -747,6 +747,24 @@ export type UpgradeProgressStage =
   | 'applying' | 'trial' | 'restoring' | 'verifying_previous'
   | 'committed' | 'rolled_back' | 'blocked' | 'failed' | 'cancelled'
 
+export interface UpgradeTrustKey {
+  id: string
+  public_key: string
+}
+
+export interface UpgradeTrustInfo {
+  root_key?: UpgradeTrustKey
+  root_key_configured: boolean
+  root_key_valid: boolean
+  policy_sequence?: number
+  policy_expires_at?: string
+  update_keys?: UpgradeTrustKey[]
+  trust_verified: boolean
+  verified_version?: string
+  verified_key_id?: string
+  verified_platform?: string
+}
+
 export interface UpgradeStatus {
   has_upgrade: boolean
   current_version: string
@@ -758,6 +776,10 @@ export interface UpgradeStatus {
   error: string
   channel: 'stable' | 'preview'
   installable: boolean
+  install_block_code?: string
+  install_block_reason?: string
+  no_upgrade_reason?: string
+  trust?: UpgradeTrustInfo
   managed: boolean
   docker: boolean
   task?: { id: string; version: string; phase: string; error?: string }

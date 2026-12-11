@@ -171,6 +171,23 @@ export function VersionUpdate() {
   const unconfirmed = Boolean(unconfirmedTask && task?.id === unconfirmedTask && (applying || prepared))
   const activating = Boolean(reconnect && !reconnect.reopen && !(task?.id === reconnect.id && activationFailure(task)))
   const checked = Boolean(status.checked_at && new Date(status.checked_at).getUTCFullYear() > 1)
+  const trust = status.trust
+  const versionVerified = Boolean(trust?.verified_version && trust.verified_version === status.latest_version)
+  const trustBadge = versionVerified
+    ? { color: 'green', label: '版本验证已通过' }
+    : status.has_upgrade && !status.installable && !status.error
+      ? { color: 'yellow', label: '未通过验证' }
+      : trust?.trust_verified
+        ? { color: 'blue', label: '信任清单已校验' }
+        : trust && !trust.root_key_configured
+          ? { color: 'red', label: '未内置根公钥' }
+          : trust && !trust.root_key_valid
+            ? { color: 'red', label: '根公钥格式无效' }
+            : { color: 'gray', label: '待校验' }
+  const installBlocked = !prepared && !status.installable && !status.error && !applying && !blocked && (status.has_upgrade || Boolean(status.install_block_reason))
+  const installBlockReason = status.install_block_reason || (
+    status.managed ? '此版本没有可验证的兼容更新包。' : '当前部署未启用本机更新服务。'
+  )
   const channelVersion = status.latest_version || (
     status.error ? '检查失败' : !checked ? '尚未检查' : status.channel === 'preview' ? '暂无预览版' : '暂无稳定版'
   )
@@ -209,6 +226,60 @@ export function VersionUpdate() {
                 <Text fw={700} size="md" c={status.has_upgrade ? 'blue' : undefined} style={{ overflowWrap: 'anywhere' }}>{channelVersion}</Text>
               </Paper>
             </SimpleGrid>
+            {trust && (
+              <Paper withBorder p="xs">
+                <Stack gap={6}>
+                  <Group justify="space-between" gap="xs">
+                    <Text fw={600} size="xs">信任与校验信息</Text>
+                    <Badge size="xs" color={trustBadge.color} variant="light">{trustBadge.label}</Badge>
+                  </Group>
+                  {versionVerified && (
+                    <Text size="xs" c="green">
+                      {trust.verified_version}（{trust.verified_platform}）已通过 Root 公钥与更新公钥（{trust.verified_key_id}）签名校验。
+                    </Text>
+                  )}
+                  <Box>
+                    <Text size="xs" c="dimmed">Root 公钥</Text>
+                    {trust.root_key ? (
+                      <Text size="xs" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                        {trust.root_key.id}:{trust.root_key.public_key}
+                      </Text>
+                    ) : !trust.root_key_configured ? (
+                      <Text size="xs" c="dimmed">未内置（本地构建需先配置 NXPANEL_ROOT_PUBLIC_KEY）</Text>
+                    ) : (
+                      <Text size="xs" c="red">内置根公钥格式无效</Text>
+                    )}
+                  </Box>
+                  <Box>
+                    <Group justify="space-between" gap="xs">
+                      <Text size="xs" c="dimmed">更新公钥</Text>
+                      {trust.policy_sequence ? (
+                        <Text size="xs" c="dimmed">
+                          清单 #{trust.policy_sequence}
+                          {trust.policy_expires_at ? ` · 有效期至 ${new Date(trust.policy_expires_at).toLocaleDateString()}` : ''}
+                        </Text>
+                      ) : null}
+                    </Group>
+                    {trust.update_keys && trust.update_keys.length > 0 ? (
+                      <Stack gap={4} mt={2}>
+                        {trust.update_keys.map((item) => (
+                          <Group key={item.id} gap="xs" wrap="nowrap" align="flex-start">
+                            <Text size="xs" ff="monospace" style={{ overflowWrap: 'anywhere', flex: 1 }}>
+                              {item.id}:{item.public_key}
+                            </Text>
+                            {versionVerified && trust.verified_key_id === item.id && (
+                              <Badge size="xs" color="green" variant="dot" style={{ flexShrink: 0 }}>本次签发</Badge>
+                            )}
+                          </Group>
+                        ))}
+                      </Stack>
+                    ) : (
+                      <Text size="xs" c="dimmed">{checked ? '暂未获取到已验证的更新公钥' : '检查更新后显示'}</Text>
+                    )}
+                  </Box>
+                </Stack>
+              </Paper>
+            )}
             <UpgradeProgress status={status} activating={activating} waiting={(activating || applying) && query.isError} unconfirmed={unconfirmed} />
             {status.published_at && <Text size="xs" c="dimmed">发布于 {new Date(status.published_at).toLocaleString()}</Text>}
             {status.body && (
@@ -238,8 +309,15 @@ export function VersionUpdate() {
               </>
             ) : status.installable ? (
               <Button loading={prepare.isPending} disabled={busy} onClick={() => prepare.mutate(status.latest_version)}>立即更新</Button>
-            ) : status.has_upgrade && !applying && !blocked && (
-              <Text size="xs" c="dimmed">{status.managed ? '此版本没有可验证的兼容更新包。' : '当前部署未启用本机更新服务。'}</Text>
+            ) : installBlocked ? (
+              <Stack gap="xs">
+                <Button disabled>立即更新</Button>
+                <Alert color="yellow" variant="light" py="xs">
+                  <Text size="xs">{installBlockReason}</Text>
+                </Alert>
+              </Stack>
+            ) : !status.error && !applying && !blocked && status.no_upgrade_reason && (
+              <Text size="xs" c="dimmed">{status.no_upgrade_reason}</Text>
             )}
           </Stack>
         </Modal>
