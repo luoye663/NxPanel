@@ -54,6 +54,7 @@ export function VersionUpdate() {
   const [restartTarget, setRestartTarget] = useState<RestartTarget | null>(null)
   const [reconnect, setReconnect] = useState(loadReconnect)
   const [unconfirmedTask, setUnconfirmedTask] = useState<string | null>(null)
+  const [completedTask, setCompletedTask] = useState<string | null>(null)
   const downloadAttempt = useRef<DownloadAttempt | null>(null)
   const localActivation = useRef<string | null>(null)
   const cache = useQueryClient()
@@ -117,6 +118,10 @@ export function VersionUpdate() {
   }, [status])
 
   useEffect(() => {
+    if (!opened) setCompletedTask(null)
+  }, [opened])
+
+  useEffect(() => {
     if (!reconnect) return
     const finish = () => {
       localActivation.current = null
@@ -125,6 +130,7 @@ export function VersionUpdate() {
     }
     if (task?.id === reconnect.id && task.phase === 'committed' && status?.current_version === task.version) {
       if (reconnect.reopen) {
+        setCompletedTask(task.id)
         openDialog('release')
         finish()
         return
@@ -280,7 +286,7 @@ export function VersionUpdate() {
                 </Stack>
               </Paper>
             )}
-            <UpgradeProgress status={status} activating={activating} waiting={(activating || applying) && query.isError} unconfirmed={unconfirmed} />
+            <UpgradeProgress status={status} activating={activating} waiting={(activating || applying) && query.isError} unconfirmed={unconfirmed} showCompleted={Boolean(completedTask && task?.id === completedTask && task.phase === 'committed')} />
             {status.published_at && <Text size="xs" c="dimmed">发布于 {new Date(status.published_at).toLocaleString()}</Text>}
             {status.body && (
               <Stack gap={4}>

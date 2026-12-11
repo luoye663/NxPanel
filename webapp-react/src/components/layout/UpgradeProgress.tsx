@@ -20,6 +20,7 @@ const labels: Record<UpgradeProgressStage, string> = {
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 const failureStages = new Set(['download_failed', 'interrupted', 'rolled_back', 'blocked', 'failed'])
+const hiddenTerminalStages = new Set(['download_failed', 'interrupted', 'rolled_back', 'blocked', 'failed', 'cancelled'])
 
 export function isApplyingUpdate(phase?: string) {
   return phase === 'applying' || phase === 'trial' || phase === 'restoring' || phase === 'verifying_previous'
@@ -34,9 +35,10 @@ type Props = {
   activating: boolean
   waiting: boolean
   unconfirmed: boolean
+  showCompleted?: boolean
 }
 
-export function UpgradeProgress({ status, activating, waiting, unconfirmed }: Props) {
+export function UpgradeProgress({ status, activating, waiting, unconfirmed, showCompleted = false }: Props) {
   const { download, progress, task } = status
   const inFlight = Boolean(download && !download.error)
   const activeTask = task && (task.phase === 'prepared' || isApplyingUpdate(task.phase)) ? task : undefined
@@ -46,7 +48,10 @@ export function UpgradeProgress({ status, activating, waiting, unconfirmed }: Pr
     : inFlight && !matchingDownload ? undefined : progress
   const reportedStage = activeTask?.phase || (inFlight ? history?.stage || 'downloading'
     : download?.error || (task && failureStages.has(task.phase)) ? undefined : history?.stage || task?.phase)
-  const stage = reportedStage && !failureStages.has(reportedStage) && (inFlight || (reportedStage !== 'downloading' && reportedStage !== 'validating'))
+  const stage = reportedStage
+    && !hiddenTerminalStages.has(reportedStage)
+    && (reportedStage !== 'committed' || showCompleted)
+    && (inFlight || (reportedStage !== 'downloading' && reportedStage !== 'validating'))
     ? reportedStage : undefined
   const version = stage && (activeTask?.version || (inFlight ? download?.version : history?.version || task?.version))
 
