@@ -139,7 +139,9 @@ func ValidDigest(value string) bool {
 func ValidID(value string) bool          { return idPattern.MatchString(value) }
 func ValidSymbol(value string) bool      { return symbolPattern.MatchString(value) }
 func ValidRepository(value string) bool  { return repoPattern.MatchString(value) }
-func ValidTag(value string) bool         { return tagPattern.MatchString(value) }
+func ValidTag(value string) bool {
+	return tagPattern.MatchString(value) && !strings.Contains(value, "..")
+}
 func ValidSharedLib(value string) bool   { return sharedLibRe.MatchString(value) }
 func ValidPackageName(value string) bool { return packageNameRe.MatchString(value) }
 func AssetName(id, digest string) string { return id + "-" + digest + ".so" }
@@ -259,7 +261,7 @@ func (catalog Catalog) Validate(allowAssets bool) error {
 			if release.Source == nil && len(release.Assets) == 0 {
 				return fmt.Errorf("模块版本缺少源码或测试产物: %s@%s", module.ID, release.Tag)
 			}
-			if release.Source != nil && (!release.Source.valid(module.ID) || !update.ValidVersion(release.Tag)) {
+			if release.Source != nil && !release.Source.valid(module.ID) {
 				return fmt.Errorf("无效的模块源码归档声明: %s@%s", module.ID, release.Tag)
 			}
 			if len(release.Assets) > 128 {
@@ -268,7 +270,7 @@ func (catalog Catalog) Validate(allowAssets bool) error {
 			seen := make(map[Target]bool)
 			for _, asset := range release.Assets {
 				target := asset.Target
-				if asset.Module != module.ID || !update.ValidVersion(asset.Version) || asset.Version != release.Tag ||
+				if asset.Module != module.ID || asset.Version != release.Tag ||
 					!osPattern.MatchString(target.OS) || !validPlatform(target.Arch, target.Runtime) ||
 					!versionPattern.MatchString(target.RuntimeVersion) || !ValidDigest(target.BinarySHA256) ||
 					asset.Compatibility == nil && seen[target] ||
