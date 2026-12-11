@@ -30,6 +30,28 @@ func (s *Server) enrichUpdateStatus(ctx context.Context, status *upgrade.Upgrade
 	} else if err != nil {
 		state = update.State{}
 	}
+	if status.Available || state.Phase == update.Prepared {
+		status.InstallBlockCode = ""
+		status.InstallBlockReason = ""
+	} else if status.HasUpgrade {
+		switch {
+		case status.InstallBlockCode == "" && update.Home() == "":
+			status.InstallBlockCode = upgrade.BlockUpdaterDisabled
+			status.InstallBlockReason = "当前部署未启用本机更新服务（未配置更新目录 NXPANEL_UPDATE_HOME）。"
+		case status.InstallBlockCode == "" && !status.Managed:
+			status.InstallBlockCode = upgrade.BlockUpdaterUnavailable
+			status.InstallBlockReason = "无法连接本机更新服务（nxpanel-updater 未运行或无访问权限）。"
+		case status.InstallBlockCode == "" && state.Busy():
+			status.InstallBlockCode = upgrade.BlockUpdateBusy
+			status.InstallBlockReason = "当前已有更新任务正在执行或等待恢复，暂不可发起新的更新。"
+		case status.Managed && status.InstallBlockCode == upgrade.BlockUpdaterUnavailable:
+			status.InstallBlockCode = upgrade.BlockUpdaterRecheckRequired
+			status.InstallBlockReason = "本机更新服务已恢复连接，请点击右上角刷新按钮重新检查更新。"
+		}
+	}
+	if status.Trust == nil {
+		status.Trust = upgrade.CurrentTrustInfo()
+	}
 	status.Progress = s.upgradeSvc.Progress(state)
 	return status
 }

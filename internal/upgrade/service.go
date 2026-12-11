@@ -53,22 +53,78 @@ type channelCache struct {
 	checked   time.Time
 }
 
+const (
+	BlockInvalidCurrentVersion    = "invalid_current_version"
+	BlockUpdaterDisabled          = "updater_disabled"
+	BlockUpdaterUnavailable       = "updater_unavailable"
+	BlockUpdaterRecheckRequired   = "updater_recheck_required"
+	BlockMissingRootKey           = "missing_root_key"
+	BlockTrustFetchFailed         = "trust_fetch_failed"
+	BlockTrustPolicyExpired       = "trust_policy_expired"
+	BlockTrustVerifyFailed        = "trust_verify_failed"
+	BlockUpdaterMissingRootKey    = "updater_missing_root_key"
+	BlockTrustSyncFailed          = "trust_sync_failed"
+	BlockReleaseAssetsMissing     = "release_assets_missing"
+	BlockManifestFetchFailed      = "manifest_fetch_failed"
+	BlockUnsupportedPlatform      = "unsupported_platform"
+	BlockManifestSignatureInvalid = "manifest_signature_invalid"
+	BlockManifestInvalid          = "manifest_invalid"
+	BlockUpdateBusy               = "update_busy"
+)
+
+type TrustKeyInfo struct {
+	ID        string `json:"id"`
+	PublicKey string `json:"public_key"`
+}
+
+type TrustInfo struct {
+	RootKey           *TrustKeyInfo  `json:"root_key,omitempty"`
+	RootKeyConfigured bool           `json:"root_key_configured"`
+	RootKeyValid      bool           `json:"root_key_valid"`
+	PolicySequence    uint64         `json:"policy_sequence,omitempty"`
+	PolicyExpiresAt   string         `json:"policy_expires_at,omitempty"`
+	UpdateKeys        []TrustKeyInfo `json:"update_keys,omitempty"`
+	TrustVerified     bool           `json:"trust_verified"`
+	VerifiedVersion   string         `json:"verified_version,omitempty"`
+	VerifiedKeyID     string         `json:"verified_key_id,omitempty"`
+	VerifiedPlatform  string         `json:"verified_platform,omitempty"`
+}
+
+func cloneTrustInfo(src *TrustInfo) *TrustInfo {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.RootKey != nil {
+		key := *src.RootKey
+		cp.RootKey = &key
+	}
+	if len(src.UpdateKeys) > 0 {
+		cp.UpdateKeys = append([]TrustKeyInfo(nil), src.UpdateKeys...)
+	}
+	return &cp
+}
+
 type UpgradeStatus struct {
-	HasUpgrade     bool          `json:"has_upgrade"`
-	CurrentVersion string        `json:"current_version"`
-	LatestVersion  string        `json:"latest_version,omitempty"`
-	ReleaseURL     string        `json:"release_url,omitempty"`
-	PublishedAt    string        `json:"published_at,omitempty"`
-	Body           string        `json:"body,omitempty"`
-	CheckedAt      string        `json:"checked_at"`
-	Error          string        `json:"error,omitempty"`
-	Channel        string        `json:"channel"`
-	Available      bool          `json:"installable"`
-	Managed        bool          `json:"managed"`
-	Docker         bool          `json:"docker"`
-	Task           *update.State `json:"task,omitempty"`
-	Download       *Download     `json:"download,omitempty"`
-	Progress       *Progress     `json:"progress,omitempty"`
+	HasUpgrade         bool          `json:"has_upgrade"`
+	CurrentVersion     string        `json:"current_version"`
+	LatestVersion      string        `json:"latest_version,omitempty"`
+	ReleaseURL         string        `json:"release_url,omitempty"`
+	PublishedAt        string        `json:"published_at,omitempty"`
+	Body               string        `json:"body,omitempty"`
+	CheckedAt          string        `json:"checked_at"`
+	Error              string        `json:"error,omitempty"`
+	Channel            string        `json:"channel"`
+	Available          bool          `json:"installable"`
+	InstallBlockCode   string        `json:"install_block_code,omitempty"`
+	InstallBlockReason string        `json:"install_block_reason,omitempty"`
+	NoUpgradeReason    string        `json:"no_upgrade_reason,omitempty"`
+	Trust              *TrustInfo    `json:"trust,omitempty"`
+	Managed            bool          `json:"managed"`
+	Docker             bool          `json:"docker"`
+	Task               *update.State `json:"task,omitempty"`
+	Download           *Download     `json:"download,omitempty"`
+	Progress           *Progress     `json:"progress,omitempty"`
 }
 
 type githubRelease struct {
@@ -110,6 +166,7 @@ func NewServiceWithProgress(cfg app.UpgradeConfig, progress *ProgressJournal) *S
 			CurrentVersion: app.Version,
 			CheckedAt:      time.Time{}.UTC().Format(time.RFC3339),
 			Channel:        "stable",
+			Trust:          CurrentTrustInfo(),
 		},
 	}
 }
@@ -155,6 +212,7 @@ func (s *Service) GetStatus() *UpgradeStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cp := *s.status
+	cp.Trust = cloneTrustInfo(s.status.Trust)
 	if s.download != nil {
 		progress := *s.download
 		cp.Download = &progress
@@ -171,7 +229,7 @@ func (s *Service) SetChannel(channel string) {
 		cached := s.channels[channel]
 		s.status, s.candidate, s.lastManualCheck = cached.status, cached.candidate, cached.checked
 		if s.status == nil {
-			s.status = &UpgradeStatus{Channel: channel, CurrentVersion: app.Version}
+			s.status = &UpgradeStatus{Channel: channel, CurrentVersion: app.Version, Trust: CurrentTrustInfo()}
 		}
 	}
 }
@@ -229,8 +287,23 @@ func (s *Service) check(ctx context.Context, manual bool) {
 
 	result, err := s.fetchCandidate(ctx, channel)
 	var install *candidate
-	if err == nil && result != nil && semver.Compare(normalizeVersion(result.TagName), normalizeVersion(app.Version)) > 0 {
-		install = s.verifyCandidate(ctx, result)
+	var trustInfo *TrustInfo
+	var blockCode, blockReason string
+	if err == nil && result != nil {
+		current := normalizeVersion(app.Version)
+		latest := normalizeVersion(result.TagName)
+		if current == "" && latest != "" {
+			blockCode = BlockInvalidCurrentVersion
+			blockReason = "当前程序版本格式不是标准 SemVer（需为带 v 前缀的 vX.Y.Z），无法与远程版本比较或执行在线更新。"
+			slog.Warn("当前程序版本不支持在线更新", "current", app.Version, "latest", result.TagName, "reason", blockCode)
+			trustInfo = s.inspectTrust(ctx)
+		} else if current != "" && latest != "" && semver.Compare(latest, current) > 0 {
+			install, trustInfo, blockCode, blockReason = s.verifyCandidate(ctx, result)
+		} else {
+			trustInfo = s.inspectTrust(ctx)
+		}
+	} else if err == nil {
+		trustInfo = s.inspectTrust(ctx)
 	}
 
 	s.mu.Lock()
@@ -246,13 +319,23 @@ func (s *Service) check(ctx context.Context, manual bool) {
 	if err != nil {
 		s.candidate = nil
 		s.status.Available = false
+		s.status.InstallBlockCode = ""
+		s.status.InstallBlockReason = ""
+		s.status.NoUpgradeReason = ""
+		if s.status.Trust == nil {
+			s.status.Trust = CurrentTrustInfo()
+		}
 		s.status.Error = "无法获取版本信息：" + err.Error()
 		return
 	}
 	s.candidate = install
 	s.status.Available = install != nil
+	s.status.InstallBlockCode = blockCode
+	s.status.InstallBlockReason = blockReason
+	s.status.NoUpgradeReason = ""
+	s.status.Trust = trustInfo
 	if result == nil {
-		s.status = &UpgradeStatus{Channel: channel, CurrentVersion: app.Version, CheckedAt: now}
+		s.status = &UpgradeStatus{Channel: channel, CurrentVersion: app.Version, CheckedAt: now, Trust: trustInfo}
 		return
 	}
 
@@ -268,9 +351,22 @@ func (s *Service) check(ctx context.Context, manual bool) {
 	s.status.CurrentVersion = app.Version
 	s.status.Error = ""
 
-	if current != "" && latest != "" && semver.Compare(latest, current) > 0 {
-		s.status.HasUpgrade = true
-		slog.Info("发现新版本", "current", app.Version, "latest", result.TagName)
+	if current != "" && latest != "" {
+		switch cmp := semver.Compare(latest, current); {
+		case cmp > 0:
+			s.status.HasUpgrade = true
+			slog.Info("发现新版本", "current", app.Version, "latest", result.TagName)
+		case cmp == 0:
+			s.status.HasUpgrade = false
+			s.status.NoUpgradeReason = "当前已是该通道最新版本。"
+		default:
+			s.status.HasUpgrade = false
+			if semver.Prerelease(current) == "" && semver.Prerelease(latest) != "" && strings.TrimSuffix(latest, semver.Prerelease(latest)) == current {
+				s.status.NoUpgradeReason = "通道版本低于当前正式版（同号预发布版不支持降级）。"
+			} else {
+				s.status.NoUpgradeReason = "通道版本低于当前版本，不支持降级。"
+			}
+		}
 	} else {
 		s.status.HasUpgrade = false
 	}

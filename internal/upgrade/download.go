@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -169,14 +170,104 @@ func fetch(ctx context.Context, client *http.Client, source string, max int64) (
 	return response, nil
 }
 
-func (s *Service) verifyCandidate(ctx context.Context, release *githubRelease) *candidate {
-	if !update.ValidVersion(app.Version) || update.Home() == "" {
+type installBlockError struct {
+	code   string
+	reason string
+	err    error
+}
+
+func (e *installBlockError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return e.reason
+}
+
+func (e *installBlockError) Unwrap() error {
+	return e.err
+}
+
+func CurrentTrustInfo() *TrustInfo {
+	root := strings.TrimSpace(update.ActiveRoot())
+	if root == "" {
+		return &TrustInfo{}
+	}
+	info := &TrustInfo{RootKeyConfigured: true}
+	keys, err := trust.Keys(root)
+	if err == nil && len(keys) == 1 {
+		id, encoded, _ := strings.Cut(root, ":")
+		info.RootKeyValid = true
+		info.RootKey = &TrustKeyInfo{ID: id, PublicKey: encoded}
+	}
+	return info
+}
+
+func parseTrustKeyList(value string) []TrustKeyInfo {
+	if value == "" {
 		return nil
 	}
-	policy, err := s.RefreshTrust(ctx, update.NewClient(update.Home()))
+	entries := strings.Split(value, ",")
+	result := make([]TrustKeyInfo, 0, len(entries))
+	for _, entry := range entries {
+		id, encoded, ok := strings.Cut(entry, ":")
+		if ok && id != "" && encoded != "" {
+			result = append(result, TrustKeyInfo{ID: id, PublicKey: encoded})
+		}
+	}
+	return result
+}
+
+func applyTrustPolicyInfo(info *TrustInfo, policy trust.Policy) {
+	info.TrustVerified = true
+	info.PolicySequence = policy.Sequence
+	info.PolicyExpiresAt = policy.ExpiresAt.UTC().Format(time.RFC3339)
+	info.UpdateKeys = parseTrustKeyList(policy.Update)
+}
+
+func (s *Service) inspectTrust(ctx context.Context) *TrustInfo {
+	info := CurrentTrustInfo()
+	if !info.RootKeyValid {
+		return info
+	}
+	policy, _, err := s.fetchAndVerifyTrustPolicy(ctx)
+	if err == nil {
+		info.PolicySequence = policy.Sequence
+		info.PolicyExpiresAt = policy.ExpiresAt.UTC().Format(time.RFC3339)
+		info.UpdateKeys = parseTrustKeyList(policy.Update)
+		info.TrustVerified = policy.RequireCurrent(time.Now()) == nil
+	}
+	return info
+}
+
+func (s *Service) verifyCandidate(ctx context.Context, release *githubRelease) (*candidate, *TrustInfo, string, string) {
+	info := CurrentTrustInfo()
+	reject := func(code, reason string, err error) (*candidate, *TrustInfo, string, string) {
+		if err != nil {
+			slog.Warn("候选更新不可安装", "current", app.Version, "latest", release.TagName, "reason", code, "error", err)
+		} else {
+			slog.Warn("候选更新不可安装", "current", app.Version, "latest", release.TagName, "reason", code)
+		}
+		return nil, info, code, reason
+	}
+	if !update.ValidVersion(app.Version) {
+		return reject(BlockInvalidCurrentVersion, "当前程序版本格式不支持在线更新（需为带 v 前缀的标准 SemVer，如 v1.0.0）。", nil)
+	}
+	if update.Home() == "" {
+		return reject(BlockUpdaterDisabled, "当前部署未启用本机更新服务（未配置更新目录 NXPANEL_UPDATE_HOME）。", nil)
+	}
+	updater := update.NewClient(update.Home())
+	if _, err := updater.Status(ctx); err != nil {
+		return reject(BlockUpdaterUnavailable, "无法连接本机更新服务（nxpanel-updater 未运行或无访问权限）。", err)
+	}
+	policy, err := s.RefreshTrust(ctx, updater)
 	if err != nil {
-		return nil
+		var block *installBlockError
+		if errors.As(err, &block) {
+			return reject(block.code, block.reason, err)
+		}
+		return reject(BlockTrustVerifyFailed, "无法验证更新信任授权清单，请查看面板服务日志。", err)
 	}
+	applyTrustPolicyInfo(info, policy)
 	if s.feed == "" {
 		var manifest, signature bool
 		for _, asset := range release.Assets {
@@ -184,51 +275,134 @@ func (s *Service) verifyCandidate(ctx context.Context, release *githubRelease) *
 			signature = signature || asset.Name == update.SignatureName
 		}
 		if !manifest || !signature {
-			return nil
+			return reject(BlockReleaseAssetsMissing, "目标版本未附带在线更新清单（nxpanel-update.json / nxpanel-update.sig），不支持面板内在线更新。", nil)
 		}
 	}
 	raw, err := fetchBytes(ctx, s.httpClient, s.assetURL(release.TagName, update.ManifestName), update.MetadataMax)
 	if err != nil {
-		return nil
+		return reject(BlockManifestFetchFailed, "无法下载目标版本的更新清单（nxpanel-update.json），请检查服务器网络后重试。", err)
 	}
 	signature, err := fetchBytes(ctx, s.httpClient, s.assetURL(release.TagName, update.SignatureName), update.MetadataMax)
 	if err != nil {
-		return nil
+		return reject(BlockManifestFetchFailed, "无法下载目标版本的更新签名（nxpanel-update.sig），请检查服务器网络后重试。", err)
 	}
-	manifest, asset, err := update.VerifyWithPolicy(raw, signature, policy, time.Now())
-	if err != nil || manifest.Version != release.TagName {
-		return nil
+	manifest, asset, keyID, err := update.VerifyWithPolicyKey(raw, signature, policy, time.Now())
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "update unavailable for this platform"):
+			return reject(BlockUnsupportedPlatform, fmt.Sprintf("目标版本未提供适用于当前系统架构（%s/%s）的在线更新包。", runtime.GOOS, runtime.GOARCH), err)
+		case strings.Contains(msg, "not trusted"):
+			return reject(BlockManifestSignatureInvalid, "目标版本的更新清单签名未获当前信任授权清单认可。", err)
+		case strings.Contains(msg, "not currently valid"), strings.Contains(msg, "not yet valid"):
+			return reject(BlockTrustPolicyExpired, "更新信任授权清单已过期或尚未生效，请检查服务器系统时间。", err)
+		default:
+			return reject(BlockManifestInvalid, "目标版本的更新清单校验未通过或与当前更新协议不兼容。", err)
+		}
 	}
-	return &candidate{version: manifest.Version, manifest: raw, signature: signature, asset: asset, url: s.assetURL(manifest.Version, asset.Name)}
+	if manifest.Version != release.TagName {
+		return reject(BlockManifestInvalid, "目标版本的更新清单版本号与发布标签不一致。", fmt.Errorf("manifest version %q != release tag %q", manifest.Version, release.TagName))
+	}
+	info.VerifiedVersion = manifest.Version
+	info.VerifiedKeyID = keyID
+	info.VerifiedPlatform = asset.Platform
+	return &candidate{version: manifest.Version, manifest: raw, signature: signature, asset: asset, url: s.assetURL(manifest.Version, asset.Name)}, info, "", ""
 }
 
-func (s *Service) RefreshTrust(ctx context.Context, updater *update.Client) (trust.Policy, error) {
+func (s *Service) fetchAndVerifyTrustPolicy(ctx context.Context) (trust.Policy, trust.Signed, error) {
+	root := update.ActiveRoot()
+	if strings.TrimSpace(root) == "" {
+		return trust.Policy{}, trust.Signed{}, &installBlockError{
+			code:   BlockMissingRootKey,
+			reason: "当前程序未内置更新信任根公钥（使用 make release 本地构建前需先配置 NXPANEL_ROOT_PUBLIC_KEY）。",
+			err:    errors.New("missing NxPanel root public key"),
+		}
+	}
 	base := trust.GitHubSource
 	if s.feed != "" {
 		parsed, err := testURL(s.feed)
 		if err != nil {
-			return trust.Policy{}, err
+			return trust.Policy{}, trust.Signed{}, &installBlockError{
+				code:   BlockTrustFetchFailed,
+				reason: "测试更新源地址无效，无法获取信任授权清单。",
+				err:    err,
+			}
 		}
 		parsed.Path, parsed.RawPath = path.Dir(parsed.Path), ""
 		base = strings.TrimSuffix(parsed.String(), "/") + "/"
 	}
 	raw, err := fetchBytes(ctx, s.httpClient, base+trust.Name, trust.MaxPolicy)
 	if err != nil {
-		return trust.Policy{}, err
+		return trust.Policy{}, trust.Signed{}, &installBlockError{
+			code:   BlockTrustFetchFailed,
+			reason: "无法获取更新信任授权清单（trust.json），请检查服务器是否可访问 GitHub。",
+			err:    err,
+		}
 	}
 	signature, err := fetchBytes(ctx, s.httpClient, base+trust.Signature, trust.MaxSig)
 	if err != nil {
-		return trust.Policy{}, err
+		return trust.Policy{}, trust.Signed{}, &installBlockError{
+			code:   BlockTrustFetchFailed,
+			reason: "无法获取更新信任授权签名（trust.sig），请检查服务器是否可访问 GitHub。",
+			err:    err,
+		}
 	}
 	signed := trust.Signed{Policy: raw, Signature: signature}
-	policy, _, err := signed.Verify(update.ActiveRoot(), trust.Floor{}, time.Now())
+	now := time.Now()
+	policy, _, err := signed.Verify(root, trust.Floor{}, now)
+	if err != nil {
+		if strings.Contains(err.Error(), "not yet valid") {
+			return trust.Policy{}, trust.Signed{}, &installBlockError{
+				code:   BlockTrustPolicyExpired,
+				reason: "更新信任授权清单尚未生效，请检查服务器系统时间。",
+				err:    err,
+			}
+		}
+		return trust.Policy{}, trust.Signed{}, &installBlockError{
+			code:   BlockTrustVerifyFailed,
+			reason: "更新信任授权清单验签失败（本机内置根公钥格式错误、与线上信任清单不匹配，或清单无效）。",
+			err:    err,
+		}
+	}
+	return policy, signed, nil
+}
+
+func (s *Service) RefreshTrust(ctx context.Context, updater *update.Client) (trust.Policy, error) {
+	policy, signed, err := s.fetchAndVerifyTrustPolicy(ctx)
 	if err != nil {
 		return trust.Policy{}, err
 	}
 	if err := updater.SyncTrust(ctx, signed); err != nil {
-		return trust.Policy{}, err
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "exactly one NxPanel root public key is required"):
+			return trust.Policy{}, &installBlockError{
+				code:   BlockUpdaterMissingRootKey,
+				reason: "本机更新服务（nxpanel-updater）未内置更新信任根公钥，无法校验更新授权。",
+				err:    err,
+			}
+		case strings.Contains(msg, "updater rejected request:"):
+			return trust.Policy{}, &installBlockError{
+				code:   BlockTrustSyncFailed,
+				reason: "本机更新服务拒绝同步信任授权清单（可能是更新器根公钥不一致或信任版本冲突，请查看 nxpanel-updater 日志）。",
+				err:    err,
+			}
+		default:
+			return trust.Policy{}, &installBlockError{
+				code:   BlockUpdaterUnavailable,
+				reason: "无法连接本机更新服务（nxpanel-updater 未运行或无访问权限）。",
+				err:    err,
+			}
+		}
 	}
-	return policy, policy.RequireCurrent(time.Now())
+	if err := policy.RequireCurrent(time.Now()); err != nil {
+		return trust.Policy{}, &installBlockError{
+			code:   BlockTrustPolicyExpired,
+			reason: "更新信任授权清单已过期或尚未生效，请检查服务器系统时间。",
+			err:    err,
+		}
+	}
+	return policy, nil
 }
 
 func (s *Service) Prepare(version string, updater *update.Client) error {

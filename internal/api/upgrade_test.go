@@ -2,11 +2,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/luoye663/nxpanel/internal/update"
+	"github.com/luoye663/nxpanel/internal/upgrade"
 )
 
 // TestUpgradeCheckTriggerRequiresAuth 未认证调用 POST /system/upgrade/check 应返回 401。
@@ -152,5 +159,54 @@ func TestUpgradeCheckGetAndPostBothMounted(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Errorf("%s %s 应返回 200，实际 %d, body: %s", c.method, c.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestEnrichUpdateStatus_BlockReasons(t *testing.T) {
+	server := newTestServer(t)
+
+	// 1. 原本可安装，但运行期未配置更新目录 → 补充 updater_disabled 原因
+	t.Setenv("NXPANEL_UPDATE_HOME", "")
+	status := server.enrichUpdateStatus(context.Background(), &upgrade.UpgradeStatus{
+		HasUpgrade: true,
+		Available:  true,
+	})
+	if status.Available || status.InstallBlockCode != upgrade.BlockUpdaterDisabled || status.InstallBlockReason == "" {
+		t.Fatalf("expected updater_disabled block reason, got %+v", status)
+	}
+
+	// 2. 更新器恢复连接后，原有的 updater_unavailable 应转为提示重新检查
+	home, err := os.MkdirTemp("", "nxu-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	controlDir := filepath.Join(home, "update-control")
+	if err := os.MkdirAll(controlDir, 0755); err != nil {
+		t.Fatalf("mkdir update-control: %v", err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(controlDir, "updater.sock"))
+	if err != nil {
+		t.Fatalf("listen updater.sock: %v", err)
+	}
+	mock := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(update.State{Phase: update.Idle})
+	})}
+	go func() { _ = mock.Serve(listener) }()
+	t.Cleanup(func() {
+		_ = mock.Close()
+		_ = listener.Close()
+	})
+	t.Setenv("NXPANEL_UPDATE_HOME", home)
+
+	recovered := server.enrichUpdateStatus(context.Background(), &upgrade.UpgradeStatus{
+		HasUpgrade:         true,
+		Available:          false,
+		InstallBlockCode:   upgrade.BlockUpdaterUnavailable,
+		InstallBlockReason: "old",
+	})
+	if !recovered.Managed || recovered.Available || recovered.InstallBlockCode != upgrade.BlockUpdaterRecheckRequired || recovered.InstallBlockReason == "" {
+		t.Fatalf("expected updater_recheck_required after updater recovery, got %+v", recovered)
 	}
 }
