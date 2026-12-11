@@ -14,9 +14,7 @@ NxPanel 采用**声明式安装 + 角色三权分离 + 申请审批制**架构�
 
 **只用测试 VM 或临时容器。** 以下步骤可在本地完整跑通「用户申请构建 → 管理员审批 → Docker 真实编译 → 离线签名 → 面板安装 GeoIP2」全链路。
 
-### 方式 1：本地完整跑通 `nginx-module-builder`（推荐）
-
-#### 步骤 1：初始化本地开发数据与测试密钥
+### 步骤 1：初始化本地开发数据与测试密钥
 
 在独立构建服务仓库（例如 `local-module-repos/nginx-module-builder`）执行：
 
@@ -27,7 +25,7 @@ make dev-seed
 
 该命令会自动生成 `./.dev/keys/`（包含 `root/trust.pub`、`catalog/`、`build/signing.key` 以及 `/admin/` 登录密钥 `./.dev/keys/web.key`），并将已签名的测试授权清单和示例目录写入 `./.dev/data/store.db`。重复执行幂等，不会覆盖已有密钥。
 
-#### 步骤 2：启动构建服务三进程（3 个终端）
+### 步骤 2：启动构建服务三进程（3 个终端）
 
 > 若只想预览目录和管理台 UI，只需启动终端 1；要完成「构建适配器镜像 → 真实编译 `.so` → 签名交付」，需同时启动终端 1、2、3（且本机已运行 Docker）。
 
@@ -66,7 +64,7 @@ export BUILDER_SIGNING_KEY_FILE="$PWD/.dev/keys/build/signing.key"
 make dev ROLE=signer
 ```
 
-#### 步骤 3：在 `/admin/` 准备运行时适配器与模块目录
+### 步骤 3：在 `/admin/` 准备运行时适配器与模块目录
 
 打开浏览器访问 `http://127.0.0.1:8080/admin/`，输入 `cat ./.dev/keys/web.key` 的内容登录：
 
@@ -76,7 +74,7 @@ make dev ROLE=signer
 2. **可选：同步真实模块源码并发布（`模块目录与发布` 页签）**：
    - 编辑模块仓库地址后点击 **「手动同步」**（自动跳过不含根目录 `config` 的历史非源码 Release），再点击 **「准备发布（冻结草稿）」** → 本地运行提示的一行签名命令 → 粘贴单行签名发布。
 
-#### 步骤 4：启动 NxPanel 测试 Agent 与 API 并端到端验收
+### 步骤 4：启动 NxPanel 测试 Agent 与 API 并端到端验收
 
 回到主仓库启动 `module_dev` Agent（**无需任何构建令牌**；测试源隔离在 `/var/lib/nxpanel-nginx-modules-test/`）：
 
@@ -91,20 +89,6 @@ make run-agent BUILD_TAGS=module_dev
 1. 点击 **刷新在线目录** → 选择模块（如 GeoIP2）→ 选择版本 → 预检若提示「需构建」或「需适配后构建」，直接点击 **「申请构建」**，状态变为 **「等待管理员审核」**。
 2. 切回 `http://127.0.0.1:8080/admin/?tab=builds`，在 **「待管理员审核的构建申请」** 看到该客户机的系统/架构/Nginx 版本/包版本与申请次数，确认对应适配器就绪后点击 **「允许构建」**。
 3. Worker 编译试载、Signer 签名完成后，面板自动刷新为 **「可确认安装」**，点击 **「确认安装」** 即可完成验签、依赖检查与平滑重载。
-
-### 方式 2：Docker 静态测试 Fixture 联调
-
-```sh
-docker build -f docker/Dockerfile.nginx --build-arg MODULE_AGENT_BUILD_TAGS=module_dev -t nxpanel:module-dev .
-EXAMPLE=${NXPANEL_MODULE_EXAMPLE:-$PWD/local-module-repos/nginx-module-assets-example}
-mkdir -p "$PWD/tmp/module-alpine-fixture"
-docker run --rm --entrypoint /bin/sh \
-  -v "$EXAMPLE/modules/geoip2/build-alpine.sh:/build-module.sh:ro" \
-  -v "$PWD/scripts/nginx-module-smoke:/smoke:ro" \
-  -v "$PWD/tmp/module-alpine-fixture:/out" nxpanel:module-dev \
-  /build-module.sh "$MODULE_RUNTIME_SHA256" /out /smoke
-bash scripts/test-nginx-modules-docker.sh nxpanel:module-dev tmp/module-alpine-fixture --manual
-```
 
 ## 生成生产环境密钥与签发授权清单
 
