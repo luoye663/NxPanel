@@ -68,14 +68,19 @@ func (u *Updater) verifyWithTrust(raw, signature []byte, now time.Time) (Manifes
 }
 
 func VerifyWithPolicy(raw, signature []byte, policy trust.Policy, now time.Time) (Manifest, Asset, error) {
+	manifest, asset, _, err := VerifyWithPolicyKey(raw, signature, policy, now)
+	return manifest, asset, err
+}
+
+func VerifyWithPolicyKey(raw, signature []byte, policy trust.Policy, now time.Time) (Manifest, Asset, string, error) {
 	if err := policy.RequireCurrent(now); err != nil {
-		return Manifest{}, Asset{}, err
+		return Manifest{}, Asset{}, "", err
 	}
 	keys, err := trust.Keys(policy.Update)
 	if err != nil {
-		return Manifest{}, Asset{}, err
+		return Manifest{}, Asset{}, "", err
 	}
-	return Verify(raw, signature, keys)
+	return VerifyKey(raw, signature, keys)
 }
 
 func (u *Updater) verifyPrepared(state State) error {
