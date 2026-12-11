@@ -215,6 +215,13 @@ tidy:
 
 ## release: 生成发布包
 release: build-frontend
+	@if [ -z "$(NXPANEL_ROOT_PUBLIC_KEY)" ]; then \
+		echo "警告: NXPANEL_ROOT_PUBLIC_KEY 未设置，生成的发布包不包含更新信任根公钥，将无法使用在线更新与模块商店。"; \
+	fi
+	@case "$(VERSION)" in \
+		v[0-9]*.[0-9]*.[0-9]*) ;; \
+		*) echo "警告: VERSION=$(VERSION) 不是带 v 前缀的标准 SemVer（如 v1.0.0），将无法在面板内执行在线更新。" ;; \
+	esac
 	$(MAKE) build BUILD_TAGS=embed_web VERSION="$(VERSION)"
 	@echo "生成发布包..."
 	@rm -rf release/

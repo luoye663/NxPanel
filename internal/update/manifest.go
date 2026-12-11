@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -89,33 +90,53 @@ func Decode(reader io.Reader, target any) error {
 }
 
 func Verify(raw, signature []byte, keys map[string]ed25519.PublicKey) (Manifest, Asset, error) {
+	manifest, asset, _, err := VerifyKey(raw, signature, keys)
+	return manifest, asset, err
+}
+
+func VerifyKey(raw, signature []byte, keys map[string]ed25519.PublicKey) (Manifest, Asset, string, error) {
 	var manifest Manifest
-	if err := VerifySignature(raw, signature, keys, Purpose); err != nil {
-		return manifest, Asset{}, err
+	keyID, err := VerifySignatureKey(raw, signature, keys, Purpose)
+	if err != nil {
+		return manifest, Asset{}, "", err
 	}
 	if err := Decode(bytes.NewReader(raw), &manifest); err != nil {
-		return manifest, Asset{}, fmt.Errorf("invalid signed update manifest: %w", err)
+		return manifest, Asset{}, "", fmt.Errorf("invalid signed update manifest: %w", err)
 	}
 	if manifest.Product != "nxpanel" || manifest.Protocol != Protocol || !ValidVersion(manifest.Version) || manifest.Channel != Channel(manifest.Version) {
-		return manifest, Asset{}, errors.New("incompatible update manifest")
+		return manifest, Asset{}, "", errors.New("incompatible update manifest")
 	}
-	return selectUpdateAsset(manifest)
+	manifest, asset, err := selectUpdateAsset(manifest)
+	if err != nil {
+		return manifest, Asset{}, "", err
+	}
+	return manifest, asset, keyID, nil
 }
 
 func VerifySignature(raw, signature []byte, keys map[string]ed25519.PublicKey, purpose string) error {
+	_, err := VerifySignatureKey(raw, signature, keys, purpose)
+	return err
+}
+
+func VerifySignatureKey(raw, signature []byte, keys map[string]ed25519.PublicKey, purpose string) (string, error) {
 	var signatures map[string]string
 	if len(raw) > MetadataMax || len(signature) > MetadataMax || Decode(bytes.NewReader(signature), &signatures) != nil || len(signatures) > 8 {
-		return errors.New("invalid signature envelope")
+		return "", errors.New("invalid signature envelope")
 	}
+	ids := make([]string, 0, len(signatures))
+	for id := range signatures {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
 	message := SignatureMessage(purpose, raw)
-	for id, encoded := range signatures {
+	for _, id := range ids {
 		key := keys[id]
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		decoded, err := base64.StdEncoding.DecodeString(signatures[id])
 		if len(key) == ed25519.PublicKeySize && err == nil && ed25519.Verify(key, message, decoded) {
-			return nil
+			return id, nil
 		}
 	}
-	return errors.New("release signature not trusted")
+	return "", errors.New("release signature not trusted")
 }
 
 func SignatureMessage(purpose string, raw []byte) []byte {
