@@ -146,3 +146,69 @@ func TestRuntimeDepsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestFlexibleReleaseTagsValidation(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	pubKeys, priv, _ := keypair(t, "catalog-1")
+	digest := strings.Repeat("b", 64)
+	validTags := []string{"v3.4", "3.4", "v3.4.0", "v1.0.0-r1", "1.2.3a", "release_2026.12"}
+	for i, tag := range validTags {
+		if !ValidTag(tag) {
+			t.Errorf("ValidTag(%q) = false, want true", tag)
+		}
+		cat := Catalog{
+			Version:   1,
+			Sequence:  uint64(i + 1),
+			IssuedAt:  now.Add(-time.Minute),
+			ExpiresAt: now.Add(time.Hour),
+			Modules: []CatalogModule{{
+				ID: GeoIP2, Name: "GeoIP2", Description: "MMDB", Symbol: Symbol,
+				Releases: []CatalogRelease{{
+					Tag:         tag,
+					PublishedAt: now,
+					Source:      &SourceArchive{Name: SourceName(GeoIP2, digest), Size: 2048, SHA256: digest},
+				}},
+			}},
+		}
+		raw := jsonBytes(t, cat)
+		sig, err := SignCatalog(raw, "catalog-1", priv, false)
+		if err != nil {
+			t.Fatalf("SignCatalog rejected valid tag %q: %v", tag, err)
+		}
+		if _, _, err := VerifyCatalog(raw, []byte(sig), pubKeys, Floor{}, now, false); err != nil {
+			t.Fatalf("VerifyCatalog rejected valid tag %q: %v", tag, err)
+		}
+		cat.Modules[0].Releases[0].Assets = []Asset{{
+			Module: GeoIP2, Version: tag,
+			Target: Target{OS: "debian:12", Arch: "amd64", Runtime: "nginx", RuntimeVersion: "1.28.0", BinarySHA256: digest},
+			Name:   AssetName(GeoIP2, digest), Size: 1024, SHA256: digest,
+		}}
+		testRaw := jsonBytes(t, cat)
+		if _, err := SignCatalog(testRaw, "catalog-1", priv, true); err != nil {
+			t.Fatalf("test SignCatalog rejected valid tag %q: %v", tag, err)
+		}
+	}
+	invalidTags := []string{"", ".v1", "-v1", "v1..2", "foo/bar", "v1 0", "v1+build"}
+	for _, tag := range invalidTags {
+		if ValidTag(tag) {
+			t.Errorf("ValidTag(%q) = true, want false", tag)
+		}
+		cat := Catalog{
+			Version:   1,
+			Sequence:  1,
+			IssuedAt:  now.Add(-time.Minute),
+			ExpiresAt: now.Add(time.Hour),
+			Modules: []CatalogModule{{
+				ID: GeoIP2, Name: "GeoIP2", Description: "MMDB", Symbol: Symbol,
+				Releases: []CatalogRelease{{
+					Tag:         tag,
+					PublishedAt: now,
+					Source:      &SourceArchive{Name: SourceName(GeoIP2, digest), Size: 2048, SHA256: digest},
+				}},
+			}},
+		}
+		if err := cat.Validate(false); err == nil {
+			t.Errorf("Catalog.Validate accepted invalid tag %q", tag)
+		}
+	}
+}
