@@ -111,3 +111,33 @@ func TestRunBoundedCommandTimeoutAndCap(t *testing.T) {
 		t.Fatalf("expected timeout error, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestStripModuleIncludeBlock(t *testing.T) {
+	body := []byte("user www-data;\nevents {}\n")
+	official := moduleSource{}
+	testSource := moduleSource{test: true}
+
+	withOfficial := append([]byte(official.includeBlock()), body...)
+	if stripped, ok := stripModuleIncludeBlock(withOfficial, official); !ok || !bytes.Equal(stripped, body) {
+		t.Fatalf("failed to strip official include block: ok=%v got=%q", ok, stripped)
+	}
+	if _, ok := stripModuleIncludeBlock(withOfficial, testSource); ok {
+		t.Fatal("stripped official include block with test source")
+	}
+
+	withTest := append([]byte(testSource.includeBlock()), body...)
+	if stripped, ok := stripModuleIncludeBlock(withTest, testSource); !ok || !bytes.Equal(stripped, body) {
+		t.Fatalf("failed to strip test include block: ok=%v got=%q", ok, stripped)
+	}
+	if _, ok := stripModuleIncludeBlock(withTest, official); ok {
+		t.Fatal("stripped test include block with official source")
+	}
+
+	moved := append([]byte("# header\n"), withOfficial...)
+	if _, ok := stripModuleIncludeBlock(moved, official); ok {
+		t.Fatal("stripped non-prefix include block")
+	}
+	if _, ok := stripModuleIncludeBlock(body, official); ok {
+		t.Fatal("stripped absent include block")
+	}
+}

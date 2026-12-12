@@ -114,8 +114,7 @@ func (source moduleSource) fetchInstallAsset(ctx context.Context, offer moduleOf
 	return source.fetch(ctx, "assets/"+offer.module.ID+"/"+offer.receipt.Tag+"/"+offer.asset.Name, offer.asset.Size)
 }
 
-func (s *Server) uninstallOffer(ctx context.Context, offer *moduleOffer, target nginxmodule.Target) error {
-	source := s.moduleSource
+func (s *Server) uninstallOffer(ctx context.Context, source moduleSource, offer *moduleOffer, target nginxmodule.Target) error {
 	var receipt moduleReceipt
 	err := modulePrivateDir(source.receiptDir(), false)
 	if err == nil {
@@ -173,6 +172,7 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	action := "install"
 	if uninstall {
 		action = "uninstall"
+		source = offer.source
 	}
 	if os.Geteuid() != 0 {
 		return failure("模块安装与卸载需要以 root 运行的 Agent")
@@ -208,7 +208,7 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	if err != nil {
 		return failure("无法核验 Nginx worker 状态：" + err.Error())
 	}
-	if err := s.moduleActionReadiness(ctx, instance, len(previous) != 0, id, offer.path); err != nil {
+	if err := s.moduleActionReadinessFor(ctx, source, instance, len(previous) != 0, id, offer.path); err != nil {
 		return failure(err.Error())
 	}
 	currentTarget, err := moduleTarget(instance, version)
@@ -259,7 +259,7 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	var execErr error
 	var rollbackUnconfirmed bool
 	if uninstall {
-		execErr, rollbackUnconfirmed = s.executeDeclarativeUninstall(ctx, instance, master, offer, entry)
+		execErr, rollbackUnconfirmed = s.executeDeclarativeUninstall(ctx, source, instance, master, offer, entry, len(managed) == 1)
 	} else {
 		execErr, rollbackUnconfirmed = s.executeDeclarativeInstall(ctx, instance, master, currentTarget, offer, assetBody)
 	}
@@ -323,6 +323,9 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	if uninstall {
 		if currentLoaded || len(currentPaths) != 0 || currentEntry.path != "" {
 			return uncertain("未确认已移除模块加载项")
+		}
+		if len(managed) == 1 && bytes.Contains(current.conf, []byte(moduleIncludeMark)) {
+			return uncertain("未确认已移除主配置模块加载入口")
 		}
 		if err := removeModuleState(source.receiptPath(id)); err != nil {
 			return uncertain("无法清除卸载凭据")
@@ -454,8 +457,15 @@ func (s *Server) executeDeclarativeInstall(ctx context.Context, instance moduleR
 	return nil, false
 }
 
-func (s *Server) executeDeclarativeUninstall(ctx context.Context, instance moduleRuntime, master nginxProcess, offer moduleOffer, entry managedModule) (error, bool) {
-	source := s.moduleSource
+func stripModuleIncludeBlock(conf []byte, source moduleSource) ([]byte, bool) {
+	includeBlock := []byte(source.includeBlock())
+	if !bytes.HasPrefix(conf, includeBlock) {
+		return nil, false
+	}
+	return append([]byte{}, conf[len(includeBlock):]...), true
+}
+
+func (s *Server) executeDeclarativeUninstall(ctx context.Context, source moduleSource, instance moduleRuntime, master nginxProcess, offer moduleOffer, entry managedModule, lastModule bool) (error, bool) {
 	if err := verifyRuntimeUnchanged(ctx, instance, master); err != nil {
 		return err, false
 	}
@@ -477,7 +487,14 @@ func (s *Server) executeDeclarativeUninstall(ctx context.Context, instance modul
 		return fmt.Errorf("模块加载片段已变化，未执行卸载"), false
 	}
 
+	var mainCandidate []byte
+	removeMainInclude := false
+	if lastModule {
+		mainCandidate, removeMainInclude = stripModuleIncludeBlock(instance.conf, source)
+	}
+
 	fragmentRemoved := false
+	mainChanged := false
 	sharedChanged := false
 	signalled := false
 
@@ -485,6 +502,11 @@ func (s *Server) executeDeclarativeUninstall(ctx context.Context, instance modul
 		restored := true
 		if sharedChanged {
 			if err := replaceFileChecked(sharedPath, sharedCandidate, sharedOriginal); err != nil {
+				restored = false
+			}
+		}
+		if mainChanged {
+			if err := replaceFileChecked(instance.confPath, mainCandidate, instance.conf); err != nil {
 				restored = false
 			}
 		}
@@ -505,6 +527,13 @@ func (s *Server) executeDeclarativeUninstall(ctx context.Context, instance modul
 		return fmt.Errorf("无法移除模块加载片段：%w", err), false
 	}
 	fragmentRemoved = true
+
+	if removeMainInclude {
+		if err := replaceFileChecked(instance.confPath, instance.conf, mainCandidate); err != nil {
+			return rollback(fmt.Errorf("移除 Nginx 主配置模块加载入口失败：%w", err))
+		}
+		mainChanged = true
+	}
 
 	if sharedPath != "" {
 		if err := replaceFileChecked(sharedPath, sharedOriginal, sharedCandidate); err != nil {

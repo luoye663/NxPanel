@@ -16,6 +16,10 @@ import (
 )
 
 func (s *Server) moduleActionReadiness(ctx context.Context, instance moduleRuntime, hasWorkers bool, id, assetPath string) error {
+	return s.moduleActionReadinessFor(ctx, s.moduleSource, instance, hasWorkers, id, assetPath)
+}
+
+func (s *Server) moduleActionReadinessFor(ctx context.Context, source moduleSource, instance moduleRuntime, hasWorkers bool, id, assetPath string) error {
 	master := instance.selection.master
 	if master == nil {
 		return fmt.Errorf("未找到面板管理的 Nginx 主进程，请在状态管理中检查实例")
@@ -44,7 +48,7 @@ func (s *Server) moduleActionReadiness(ctx context.Context, instance moduleRunti
 		return fmt.Errorf("Nginx 主进程的挂载命名空间不同，且无法核验其 systemd 服务归属")
 	}
 	proc := filepath.Join(instance.procRoot, strconv.Itoa(master.pid))
-	if err := s.checkModuleSharedPaths(proc, instance, id, assetPath); err != nil {
+	if err := s.checkModuleSharedPaths(proc, source, instance, id, assetPath); err != nil {
 		return err
 	}
 	probe := nginxGeneration{proc: instance.procRoot}
@@ -56,7 +60,7 @@ func (s *Server) moduleActionReadiness(ctx context.Context, instance moduleRunti
 	return nil
 }
 
-func (s *Server) checkModuleSharedPaths(proc string, instance moduleRuntime, id, assetPath string) error {
+func (s *Server) checkModuleSharedPaths(proc string, source moduleSource, instance moduleRuntime, id, assetPath string) error {
 	host, err := os.OpenRoot("/")
 	if err != nil {
 		return fmt.Errorf("无法核验 Agent 的文件系统视图")
@@ -76,7 +80,7 @@ func (s *Server) checkModuleSharedPaths(proc string, instance moduleRuntime, id,
 	if !modulePathShared(host, peer, instance.confPath, false, true) {
 		return fmt.Errorf("Nginx 与 Agent 未共享可替换的主配置：%s", instance.confPath)
 	}
-	paths = []string{s.moduleSource.stateDir(), s.moduleSource.activeDir(), s.moduleSource.fragmentPath(id), assetPath, s.cfg.Nginx.PanelDir}
+	paths = []string{source.stateDir(), source.activeDir(), source.fragmentPath(id), assetPath, s.cfg.Nginx.PanelDir}
 	if id == nginxmodule.GeoIP2 {
 		paths = append(paths, georuntime.ConfigPath(s.cfg.Nginx.PanelDir))
 	}

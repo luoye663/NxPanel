@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
@@ -69,5 +71,63 @@ func TestDevelopmentModuleFetchDoesNotFollowRedirects(t *testing.T) {
 	source := moduleSource{test: true, fixture: true, base: fixture.URL + "/"}
 	if _, err := source.fetch(t.Context(), nginxmodule.CatalogName, nginxmodule.MaxCatalog); err == nil {
 		t.Fatal("accepted a redirected module catalog")
+	}
+}
+
+func TestDevelopmentFallbackUninstallConstraints(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	otherDigest := strings.Repeat("b", 64)
+	target := nginxmodule.Target{OS: "ubuntu:24.04", Arch: "amd64", Runtime: "nginx", RuntimeVersion: "1.28.0", BinarySHA256: otherDigest}
+	sentinel := errors.New("已安装模块的卸载凭据无法读取")
+
+	testStore := moduleSource{test: true}
+	official := moduleSource{}
+	fixture := moduleSource{test: true, fixture: true}
+
+	// Official and fixture sources must never bypass receipt verification.
+	for _, tc := range []struct {
+		name   string
+		source moduleSource
+	}{
+		{"official", official},
+		{"fixture", fixture},
+	} {
+		offer := moduleOffer{
+			module:  nginxmodule.GeoIP2Module(),
+			managed: managedModule{path: tc.source.assetPath(nginxmodule.GeoIP2, digest), symbol: nginxmodule.Symbol, fragment: []byte("frag")},
+		}
+		if _, err := buildDevFallbackUninstallOffer(tc.source, &offer, target, digest, sentinel); !errors.Is(err, sentinel) {
+			t.Fatalf("%s source unexpectedly allowed dev fallback uninstall: %v", tc.name, err)
+		}
+	}
+
+	// Mismatched digest or unmanaged path must be rejected even for test store.
+	badOffer := moduleOffer{
+		module:  nginxmodule.GeoIP2Module(),
+		managed: managedModule{path: testStore.assetPath(nginxmodule.GeoIP2, digest), symbol: nginxmodule.Symbol, fragment: []byte("frag")},
+	}
+	if _, err := buildDevFallbackUninstallOffer(testStore, &badOffer, target, otherDigest, sentinel); !errors.Is(err, sentinel) {
+		t.Fatalf("accepted mismatched digest in dev fallback uninstall: %v", err)
+	}
+
+	// Valid non-fixture test store fragment succeeds and builds deterministic uninstall identity.
+	validOffer := moduleOffer{
+		module:  nginxmodule.GeoIP2Module(),
+		managed: managedModule{path: testStore.assetPath(nginxmodule.GeoIP2, digest), symbol: nginxmodule.Symbol, fragment: []byte("frag")},
+	}
+	reason, err := buildDevFallbackUninstallOffer(testStore, &validOffer, target, digest, sentinel)
+	if err != nil {
+		t.Fatalf("expected dev fallback uninstall to succeed: %v", err)
+	}
+	if !strings.Contains(reason, "非生产模式") || validOffer.asset.SHA256 != digest || validOffer.path != validOffer.managed.path || validOffer.target != target || !strings.HasPrefix(validOffer.identity, "dev-uninstall geoip2 "+digest+" ") {
+		t.Fatalf("unexpected fallback uninstall offer: reason=%q offer=%+v", reason, validOffer)
+	}
+
+	// Cross-source detection never runs in reverse (test -> official) or with modified markers.
+	if _, _, ok := devCrossSourceManaged(testStore, moduleRuntime{conf: []byte(official.includeBlock() + "events {}\n")}); ok {
+		t.Fatal("allowed reverse cross-source lookup from test to official")
+	}
+	if _, _, ok := devCrossSourceManaged(official, moduleRuntime{conf: []byte(testStore.includeBlock() + testStore.includeBlock() + "events {}\n")}); ok {
+		t.Fatal("allowed duplicate marker in cross-source lookup")
 	}
 }
