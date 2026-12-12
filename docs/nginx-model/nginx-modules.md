@@ -89,6 +89,15 @@ make run-agent BUILD_TAGS=module_dev
 1. 点击 **刷新在线目录** → 选择模块（如 GeoIP2）→ 选择版本 → 预检若提示「需构建」或「需适配后构建」，直接点击 **「申请构建」**，状态变为 **「等待管理员审核」**。
 2. 切回 `http://127.0.0.1:8080/admin/?tab=builds`，在 **「待管理员审核的构建申请」** 看到该客户机的系统/架构/Nginx 版本/包版本与申请次数，确认对应适配器就绪后点击 **「允许构建」**。
 3. Worker 编译试载、Signer 签名完成后，面板自动刷新为 **「可确认安装」**，点击 **「确认安装」** 即可完成验签、依赖检查与平滑重载。
+4. 目录中有其他版本时，点击 **切换版本**，选择目标版本并完成预检。点击 **确认切换并重启** 后核对当前版本和站点功能。切换会重启目标实例，详见[版本切换说明](nginx-module-store-usage.md#切换已安装模块的版本)。
+
+### Docker 版本切换回归
+
+用 `--build-arg MODULE_AGENT_BUILD_TAGS=module_dev` 构建测试镜像，运行 `bash scripts/test-nginx-modules-docker.sh <镜像> <产物目录>`。Nginx 和 OpenResty 各使用与镜像运行时匹配的 Alpine 构建产物。
+
+- 产物目录包含 `target.json`、`ngx_http_geoip2_module.so` 和从 [HTTP 测试模块](../../scripts/nginx-module-smoke/) 编译的 `ngx_http_nxpanel_fixture_module.so`。
+- 再使用 `-DNXPANEL_FIXTURE_LEGACY` 编译一次 HTTP 测试模块，将同名文件放到产物目录的 `legacy/` 下。脚本据此启用升级、降级和旧指令不兼容时的回滚测试，按实际 HTTP 响应核对版本。
+- 验证地域规则时，在 `legacy/` 下另放一份不同构建的 `ngx_http_geoip2_module.so`，并设置 `NXPANEL_GEOIP2_TEST_DB` 指向 MaxMind 的 `GeoIP2-Country-Test.mmdb`。脚本检查切换前后的国家查询结果、共享配置和数据库摘要。
 
 ## 生成生产环境密钥与签发授权清单
 

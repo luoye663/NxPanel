@@ -316,6 +316,17 @@ func sameRuntimeOptions(left, right runtimeOptions) bool {
 }
 
 func (runtime nginxRuntime) restart(ctx context.Context, generation string) (CmdResult, error) {
+	return runtime.restartChecked(ctx, generation, nil)
+}
+
+// 模块切换绑定预检时的服务归属。记录是否发出重启命令，区分配置检查失败与重启结果未知。
+type restartGuard struct {
+	service       string
+	issued        bool
+	manualPIDPath string
+}
+
+func (runtime nginxRuntime) restartChecked(ctx context.Context, generation string, guard *restartGuard) (CmdResult, error) {
 	selection, err := runtime.inspect(ctx)
 	if err != nil {
 		return CmdResult{}, err
@@ -330,8 +341,11 @@ func (runtime nginxRuntime) restart(ctx context.Context, generation string) (Cmd
 	if err != nil {
 		return CmdResult{}, err
 	}
+	if guard != nil && (selection.status.OtherActionsBlocked || guard.service != service) {
+		return CmdResult{}, runtimeConflict("模块切换的重启目标已变化")
+	}
 	if service == "" {
-		return runtime.restartManual(ctx, selection)
+		return runtime.restartManual(ctx, selection, guard)
 	}
 	if len(selection.status.Instances) > 1 {
 		if _, err := runtime.checkPIDFiles(selection, selection.options, selection.master.pid, false); err != nil {
@@ -353,6 +367,12 @@ func (runtime nginxRuntime) restart(ctx context.Context, generation string) (Cmd
 	}
 	if currentService, err := runtime.restartService(ctx, current); err != nil || currentService != service {
 		return CmdResult{}, runtimeConflict("重启目标所属服务已变化，请刷新状态后重试")
+	}
+	if guard != nil {
+		if current.status.OtherActionsBlocked {
+			return CmdResult{}, runtimeConflict("重启前出现其他 Nginx 实例")
+		}
+		guard.issued = true
 	}
 	if service == nginxS6Service {
 		result, err = runtime.run(ctx, "/command/s6-svc", "-r", service)

@@ -37,10 +37,12 @@ type moduleReceipt struct {
 }
 
 type moduleActionTask struct {
-	Module  string `json:"module"`
-	Version string `json:"version"`
-	Action  string `json:"action"`
-	SHA256  string `json:"sha256"`
+	PreviousTag    string `json:"previous_tag,omitempty"`
+	PreviousSHA256 string `json:"previous_sha256,omitempty"`
+	Module         string `json:"module"`
+	Version        string `json:"version"`
+	Action         string `json:"action"`
+	SHA256         string `json:"sha256"`
 }
 
 func (source moduleSource) receiptDir() string { return filepath.Join(source.stateDir(), "receipts") }
@@ -165,17 +167,20 @@ func (s *Server) uninstallOffer(ctx context.Context, source moduleSource, offer 
 	return fmt.Errorf("已安装模块的摘要或当前环境与卸载凭据不匹配")
 }
 
-func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninstall bool) nginxmodule.Result {
+func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, action string) nginxmodule.Result {
 	result := nginxmodule.Result{State: "failed"}
 	failure := func(message string) nginxmodule.Result { result.Message = message; return result }
 	source := s.moduleSource
-	action := "install"
+	uninstall := action == "uninstall"
 	if uninstall {
-		action = "uninstall"
 		source = offer.source
 	}
+	switching := action == "switch"
+	if switching {
+		result.PreviousTag = offer.status.CurrentTag
+	}
 	if os.Geteuid() != 0 {
-		return failure("模块安装与卸载需要以 root 运行的 Agent")
+		return failure("模块操作需要以 root 运行的 Agent")
 	}
 
 	var assetBody []byte
@@ -222,7 +227,10 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	entry := managed[id]
 	paths, static, loaded, err := instance.moduleCurrent(offer.module, entry, len(previous) != 0)
 	precondition := err == nil && !static
-	if uninstall {
+	if switching {
+		precondition = precondition && loaded && len(paths) == 1 && paths[entry.path] && instance.moduleRefs[entry.path] == 1 &&
+			entry.identity() == offer.managed.identity() && moduleConfirmation(instance, currentTarget, offer.identity) == offer.confirmation
+	} else if uninstall {
 		digest, err := fingerprintModuleBinary(ctx, entry.path)
 		precondition = precondition && err == nil && digest == offer.asset.SHA256 && entry.path == offer.path && len(paths) == 1 && instance.moduleRefs[entry.path] == 1 && entry.identity() == offer.managed.identity() && moduleConfirmation(instance, currentTarget, offer.identity) == offer.status.UninstallConfirmation
 	} else {
@@ -252,16 +260,22 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	result.Version, result.AssetSHA256 = offer.asset.Version, offer.asset.SHA256
 
 	journal := source.actionJournal()
-	if err := writeModuleState(journal, moduleActionTask{Module: id, Version: offer.asset.Version, Action: action, SHA256: offer.asset.SHA256}); err != nil {
+	task := moduleActionTask{
+		Module: id, Action: action, Version: offer.asset.Version, SHA256: offer.asset.SHA256,
+		PreviousTag: result.PreviousTag, PreviousSHA256: offer.previousAsset.SHA256,
+	}
+	if err := writeModuleState(journal, task); err != nil {
 		return failure("无法建立模块操作记录，未执行")
 	}
 
 	var execErr error
 	var rollbackUnconfirmed bool
-	if uninstall {
+	if switching {
+		master, execErr, rollbackUnconfirmed = s.executeModuleSwitch(ctx, instance, master, offer, assetBody)
+	} else if uninstall {
 		execErr, rollbackUnconfirmed = s.executeDeclarativeUninstall(ctx, source, instance, master, offer, entry, len(managed) == 1)
 	} else {
-		execErr, rollbackUnconfirmed = s.executeDeclarativeInstall(ctx, instance, master, currentTarget, offer, assetBody)
+		execErr, rollbackUnconfirmed = s.executeDeclarativeInstall(ctx, instance, master, offer, assetBody)
 	}
 
 	slog.Info("Nginx 声明式模块操作结束", "module", id, "action", action, "version", result.Version, "asset_sha256", offer.asset.SHA256, "err", execErr, "rollback_unconfirmed", rollbackUnconfirmed)
@@ -272,12 +286,15 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	}
 
 	if rollbackUnconfirmed {
-		return uncertain("模块操作失败且回滚未确认：" + execErr.Error())
+		return uncertain("模块操作结果或回滚未确认：" + execErr.Error())
 	}
 
 	current, _, inspectErr := s.inspectModuleRuntime(ctx)
 	if inspectErr != nil || current.selection.master == nil || moduleProcessRef(*current.selection.master) != master || current.binaryHash != instance.binaryHash || current.confPath != instance.confPath || !slices.Equal(current.selection.options.args(), argv) {
-		return uncertain("操作结束后无法核验原 Nginx 实例")
+		return uncertain("操作结束后无法核验目标 Nginx 实例")
+	}
+	if switching && !bytes.Equal(current.conf, instance.conf) {
+		return uncertain("切换期间主配置已变化")
 	}
 	if testOut, err := current.testRestart(ctx, current.selection.options); err != nil {
 		return uncertain("操作结束后 Nginx 配置检查失败：" + moduleDiagnostic(testOut, err))
@@ -300,9 +317,13 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 		if !bytes.Equal(instance.conf, current.conf) || entry.identity() != currentEntry.identity() || currentLoaded != loaded {
 			return uncertain("操作失败，但原配置未确认恢复")
 		}
-		if uninstall {
+		if uninstall || switching {
+			expected := offer.asset.SHA256
+			if switching {
+				expected = offer.previousAsset.SHA256
+			}
 			digest, err := fingerprintModuleBinary(ctx, entry.path)
-			if err != nil || digest != offer.asset.SHA256 {
+			if err != nil || digest != expected {
 				return uncertain("操作失败，但原模块产物未确认保留")
 			}
 		}
@@ -335,6 +356,14 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 		if !currentLoaded || len(currentPaths) != 1 || current.moduleRefs[offer.path] != 1 || currentEntry.path != offer.path || currentEntry.symbol != offer.module.Symbol || err != nil || digest != offer.asset.SHA256 {
 			return uncertain("未确认已启用匹配的模块产物")
 		}
+		if switching {
+			if !bytes.Equal(currentEntry.fragment, offer.fragmentBody(current)) {
+				return uncertain("切换后的模块加载片段与预期不符")
+			}
+			if err := s.moduleActionReadiness(ctx, current, true, id, offer.path); err != nil {
+				return uncertain("切换后无法核验目标实例：" + err.Error())
+			}
+		}
 		if err := writeModuleState(source.receiptPath(id), offer.receipt); err != nil {
 			return uncertain("无法保存离线卸载凭据")
 		}
@@ -346,56 +375,65 @@ func (s *Server) runModuleAction(ctx context.Context, offer moduleOffer, uninsta
 	return result
 }
 
-func (s *Server) executeDeclarativeInstall(ctx context.Context, instance moduleRuntime, master nginxProcess, target nginxmodule.Target, offer moduleOffer, assetBody []byte) (error, bool) {
+func (s *Server) stageModuleAsset(ctx context.Context, instance moduleRuntime, master nginxProcess, offer moduleOffer, assetBody []byte) error {
 	source := s.moduleSource
 	workDir, err := os.MkdirTemp(source.stateDir(), "install-")
 	if err != nil {
-		return fmt.Errorf("无法创建私有临时目录：%w", err), false
+		return fmt.Errorf("无法创建私有临时目录：%w", err)
 	}
 	defer os.RemoveAll(workDir)
 	if err := os.Chmod(workDir, 0700); err != nil {
-		return fmt.Errorf("无法保护临时目录权限：%w", err), false
+		return fmt.Errorf("无法保护临时目录权限：%w", err)
 	}
 	stagedTemp := filepath.Join(workDir, "asset.so")
 	if err := os.WriteFile(stagedTemp, assetBody, 0600); err != nil {
-		return fmt.Errorf("无法写入待试载模块：%w", err), false
+		return fmt.Errorf("无法写入待试载模块：%w", err)
 	}
 
 	// 1. Trial probe (and declarative runtime dependency installation if needed)
-	if err := probeModuleWithDeps(ctx, instance, workDir, stagedTemp, target, offer.module.RuntimeDeps); err != nil {
-		return err, false
+	if err := probeModuleWithDeps(ctx, instance, workDir, stagedTemp, offer.target, offer.module.RuntimeDeps); err != nil {
+		return err
 	}
 
 	// Re-verify master, binary, and nginx.conf haven't drifted during probe / dependency install
 	if err := verifyRuntimeUnchanged(ctx, instance, master); err != nil {
-		return err, false
+		return err
 	}
 
 	// 2. Stage verified .so into <stateDir>/<sha256>/<id>.so
 	destDir := filepath.Dir(offer.path)
-	if err := os.MkdirAll(destDir, 0700); err != nil {
-		return fmt.Errorf("无法创建模块目录：%w", err), false
-	}
-	if err := os.Chmod(destDir, 0700); err != nil {
-		return fmt.Errorf("无法设置模块目录权限：%w", err), false
+	if err := modulePrivateDir(destDir, true); err != nil {
+		return fmt.Errorf("无法创建模块目录：%w", err)
 	}
 	if _, statErr := os.Lstat(offer.path); os.IsNotExist(statErr) {
 		if err := installPrivateFile(offer.path, assetBody); err != nil {
-			return fmt.Errorf("无法落盘模块产物：%w", err), false
+			return fmt.Errorf("无法落盘模块产物：%w", err)
 		}
 	} else {
 		existing, err := readRegularExact(offer.path, offer.asset.Size)
 		if err != nil || !bytes.Equal(existing, assetBody) {
-			return fmt.Errorf("已有模块缓存与签名产物不一致"), false
+			return fmt.Errorf("已有模块缓存与签名产物不一致")
 		}
 	}
 
+	return nil
+}
+
+func (offer moduleOffer) fragmentBody(instance moduleRuntime) []byte {
+	return []byte(fmt.Sprintf("%s%s %s\nload_module %q;\n", moduleFragmentMark, instance.binaryHash, offer.module.Symbol, offer.path))
+}
+
+func (s *Server) executeDeclarativeInstall(ctx context.Context, instance moduleRuntime, master nginxProcess, offer moduleOffer, assetBody []byte) (error, bool) {
+	source := s.moduleSource
+	if err := s.stageModuleAsset(ctx, instance, master, offer, assetBody); err != nil {
+		return err, false
+	}
 	// 3. Prepare active fragment and main nginx.conf include
 	if err := modulePrivateDir(source.activeDir(), true); err != nil {
 		return err, false
 	}
 	fragmentPath := source.fragmentPath(offer.module.ID)
-	fragmentBody := []byte(fmt.Sprintf("%s%s %s\nload_module %q;\n", moduleFragmentMark, instance.binaryHash, offer.module.Symbol, offer.path))
+	fragmentBody := offer.fragmentBody(instance)
 	includeBlock := []byte(source.includeBlock())
 	var mainCandidate []byte
 	needMainUpdate := !bytes.HasPrefix(instance.conf, includeBlock)

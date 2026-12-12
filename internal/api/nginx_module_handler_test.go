@@ -16,6 +16,12 @@ import (
 )
 
 func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
+	for _, action := range []string{"install", "switch"} {
+		t.Run(action, func(t *testing.T) { testModuleChange(t, action) })
+	}
+}
+
+func testModuleChange(t *testing.T, action string) {
 	server := newTestServer(t)
 	setupTestAdmin(t, server)
 	socket := filepath.Join(t.TempDir(), "agent.sock")
@@ -41,7 +47,7 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"data":{"tag":"v1.0.0","version":"v1.0.0","confirmation":"` + strings.Repeat("a", 64) + `"}}`))
 	})
-	mux.HandleFunc("POST /internal/v1/nginx/modules/install", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /internal/v1/nginx/modules/"+action, func(w http.ResponseWriter, r *http.Request) {
 		var request nginxmodule.InstallRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
@@ -53,7 +59,7 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_, _ = w.Write([]byte(`{"ok":true,"data":{"state":"success"}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"state":"success","previous_tag":"v0.1.0","version":"v1.0.0"}}`))
 	})
 	agent := &http.Server{Handler: mux}
 	go func() { _ = agent.Serve(listener) }()
@@ -76,13 +82,13 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 		return recorder
 	}
 	const listPath = "/nginx/modules"
-	const installPath = listPath + "/install"
+	changePath := listPath + "/" + action
 	confirmation := strings.Repeat("a", 64)
 	body := `{"id":"geoip2","tag":"v1.0.0","confirmation":"` + confirmation + `"}`
 	if response := request(http.MethodGet, listPath, "", false, false); response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated list = %d", response.Code)
 	}
-	if response := request(http.MethodPost, installPath, body, true, false); response.Code != http.StatusForbidden {
+	if response := request(http.MethodPost, changePath, body, true, false); response.Code != http.StatusForbidden {
 		t.Fatalf("install without CSRF = %d", response.Code)
 	}
 	for _, path := range []string{listPath + "/releases?id=geoip2&page=2", listPath + "/preflight?id=geoip2&tag=v1.0.0"} {
@@ -93,7 +99,7 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 			t.Fatalf("historical lookup = %d %s", response.Code, response.Body.String())
 		}
 	}
-	if response := request(http.MethodPost, installPath, `{"id":"geoip2","confirmation":"`+confirmation+`"}`, true, true); response.Code != http.StatusBadRequest {
+	if response := request(http.MethodPost, changePath, `{"id":"geoip2","confirmation":"`+confirmation+`"}`, true, true); response.Code != http.StatusBadRequest {
 		t.Fatalf("install without explicit tag = %d", response.Code)
 	}
 	legacyJob := &repo.Operation{ID: "old-preflight", Action: "nginx.module.preflight", TargetType: nginxModuleTargetType,
@@ -107,12 +113,12 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 	if response := request(http.MethodGet, listPath+"/jobs/"+legacyJob.ID, "", true, false); response.Code != http.StatusNotFound {
 		t.Fatalf("legacy preflight job lookup = %d", response.Code)
 	}
-	response := request(http.MethodPost, installPath, body, true, true)
+	response := request(http.MethodPost, changePath, body, true, true)
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("install = %d %s", response.Code, response.Body.String())
 	}
 	var accepted struct{ Data nginxModuleJob }
-	if err := json.NewDecoder(response.Body).Decode(&accepted); err != nil || accepted.Data.ID == "" {
+	if err := json.NewDecoder(response.Body).Decode(&accepted); err != nil || accepted.Data.ID == "" || accepted.Data.Action != action {
 		t.Fatalf("invalid installation job: %+v %v", accepted, err)
 	}
 	select {
@@ -123,7 +129,7 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("background job did not contact Agent")
 	}
-	if response := request(http.MethodPost, installPath, body, true, true); response.Code != http.StatusConflict {
+	if response := request(http.MethodPost, changePath, body, true, true); response.Code != http.StatusConflict {
 		t.Fatalf("duplicate installation = %d", response.Code)
 	}
 	if response := request(http.MethodGet, listPath, "", true, false); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), accepted.Data.ID) || !strings.Contains(response.Body.String(), `"name":"Online module"`) {
@@ -137,6 +143,9 @@ func TestNginxModuleRoutesAndAsyncAudit(t *testing.T) {
 			t.Fatal(err)
 		}
 		if op != nil && op.Status == "success" {
+			if op.Action != "nginx.module."+action || action == "switch" && !strings.Contains(op.Stderr, "v0.1.0 → v1.0.0") {
+				t.Fatalf("unexpected audit record: %+v", op)
+			}
 			response := request(http.MethodGet, listPath+"/jobs/"+op.ID, "", true, false)
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"success"`) {
 				t.Fatalf("job status = %d %s", response.Code, response.Body.String())

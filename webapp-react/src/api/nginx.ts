@@ -97,7 +97,8 @@ export interface NginxModule {
   runtime?: string
   version?: string
   reason?: string
-  action?: 'install'
+  current_tag?: string
+  action?: 'install' | 'switch'
   uninstall_confirmation?: string
 }
 
@@ -115,6 +116,7 @@ export interface NginxModulePreflightDeps {
 }
 
 export interface NginxModulePreflight {
+  current_tag?: string
   tag: string
   version?: string
   runtime?: string
@@ -138,7 +140,7 @@ export interface NginxModuleBuild {
 export interface NginxModuleJob {
   id: string
   module_id: string
-  action: 'install' | 'uninstall'
+  action: 'install' | 'switch' | 'uninstall'
   state: 'pending' | 'success' | 'failed' | 'needs_attention'
   message?: string
   script_detail?: string
@@ -169,6 +171,10 @@ export function requestNginxModuleBuild(id: string, tag: string): Promise<NginxM
 
 export function installNginxModule(id: string, tag: string, confirmation: string): Promise<NginxModuleJob> {
   return post('/nginx/modules/install', { id, tag, confirmation })
+}
+
+export function switchNginxModule(id: string, tag: string, confirmation: string): Promise<NginxModuleJob> {
+  return post('/nginx/modules/switch', { id, tag, confirmation })
 }
 
 export function uninstallNginxModule(id: string, confirmation: string): Promise<NginxModuleJob> {

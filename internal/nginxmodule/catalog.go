@@ -136,9 +136,9 @@ func ValidDigest(value string) bool {
 	return err == nil && len(digest) == sha256.Size && hex.EncodeToString(digest) == value
 }
 
-func ValidID(value string) bool          { return idPattern.MatchString(value) }
-func ValidSymbol(value string) bool      { return symbolPattern.MatchString(value) }
-func ValidRepository(value string) bool  { return repoPattern.MatchString(value) }
+func ValidID(value string) bool         { return idPattern.MatchString(value) }
+func ValidSymbol(value string) bool     { return symbolPattern.MatchString(value) }
+func ValidRepository(value string) bool { return repoPattern.MatchString(value) }
 func ValidTag(value string) bool {
 	return tagPattern.MatchString(value) && !strings.Contains(value, "..")
 }
@@ -410,6 +410,7 @@ type Listing struct {
 }
 
 type Status struct {
+	CurrentTag            string `json:"current_tag,omitempty"`
 	ID                    string `json:"id"`
 	Name                  string `json:"name"`
 	Description           string `json:"description,omitempty"`
@@ -450,6 +451,7 @@ type PreflightDeps struct {
 }
 
 type Preflight struct {
+	CurrentTag   string         `json:"current_tag,omitempty"`
 	Tag          string         `json:"tag"`
 	Version      string         `json:"version,omitempty"`
 	Runtime      string         `json:"runtime,omitempty"`
@@ -465,6 +467,7 @@ type Preflight struct {
 }
 
 type Result struct {
+	PreviousTag string `json:"previous_tag,omitempty"`
 	State       string `json:"state"`
 	Message     string `json:"message,omitempty"`
 	AssetSHA256 string `json:"asset_sha256,omitempty"`

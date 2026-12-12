@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +21,10 @@ import (
 
 const nginxModuleInstallAction = "nginx.module.install"
 const nginxModuleUninstallAction = "nginx.module.uninstall"
+const nginxModuleSwitchAction = "nginx.module.switch"
+
+var nginxModuleActions = []string{nginxModuleInstallAction, nginxModuleUninstallAction, nginxModuleSwitchAction}
+
 const nginxModuleTargetType = "nginx_module"
 const nginxModuleUnconfirmed = "NGINX_MODULE_UNCONFIRMED"
 
@@ -32,10 +38,7 @@ type nginxModuleJob struct {
 }
 
 func moduleJobFromOperation(op *repo.Operation) nginxModuleJob {
-	job := nginxModuleJob{ID: op.ID, ModuleID: op.TargetID, Action: "install", State: op.Status, Message: op.ErrorMessage, ScriptDetail: op.Stderr}
-	if op.Action == nginxModuleUninstallAction {
-		job.Action = "uninstall"
-	}
+	job := nginxModuleJob{ID: op.ID, ModuleID: op.TargetID, Action: strings.TrimPrefix(op.Action, "nginx.module."), State: op.Status, Message: op.ErrorMessage, ScriptDetail: op.Stderr}
 	if op.ErrorCode == nginxModuleUnconfirmed {
 		job.State = "needs_attention"
 	}
@@ -53,7 +56,7 @@ func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var latest *nginxModuleJob
-	if operation, err := s.opRepo.LatestByActions(r.Context(), nginxModuleTargetType, nginxModuleInstallAction, nginxModuleUninstallAction); err == nil && operation != nil {
+	if operation, err := s.opRepo.LatestByActions(r.Context(), nginxModuleTargetType, nginxModuleActions...); err == nil && operation != nil {
 		job := moduleJobFromOperation(operation)
 		latest = &job
 	}
@@ -64,7 +67,11 @@ func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNginxModuleInstall(w http.ResponseWriter, r *http.Request) {
-	s.handleNginxModuleChange(w, r, false)
+	s.handleNginxModuleChange(w, r, nginxModuleInstallAction)
+}
+
+func (s *Server) handleNginxModuleSwitch(w http.ResponseWriter, r *http.Request) {
+	s.handleNginxModuleChange(w, r, nginxModuleSwitchAction)
 }
 
 func (s *Server) handleNginxModuleReleases(w http.ResponseWriter, r *http.Request) {
@@ -131,16 +138,16 @@ func (s *Server) handleNginxModuleBuild(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleNginxModuleUninstall(w http.ResponseWriter, r *http.Request) {
-	s.handleNginxModuleChange(w, r, true)
+	s.handleNginxModuleChange(w, r, nginxModuleUninstallAction)
 }
 
-func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request, uninstall bool) {
+func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request, action string) {
 	var request nginxmodule.InstallRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	if !DecodeJSON(w, r, &request) {
 		return
 	}
-	if !request.Valid(uninstall) {
+	if !request.Valid(action == nginxModuleUninstallAction) {
 		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "无效的模块版本或操作确认", nil)
 		return
 	}
@@ -151,7 +158,7 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 	s.updateMu.Lock()
 	if s.updatePausing || s.Context().Err() != nil || s.nginxModuleInstalling {
 		s.updateMu.Unlock()
-		WriteError(w, r, http.StatusConflict, app.ErrBadRequest, "已有安装任务或面板正在更新，请稍后重试", nil)
+		WriteError(w, r, http.StatusConflict, app.ErrBadRequest, "已有模块任务或面板正在更新，请稍后重试", nil)
 		return
 	}
 	s.nginxModuleInstalling = true
@@ -166,17 +173,18 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 		s.backgroundWG.Done()
 	}
 	opID := app.NewOperationID()
-	action, message, resultAction := nginxModuleInstallAction, "安装并启用 Nginx 模块", "install"
-	if uninstall {
-		action, message, resultAction = nginxModuleUninstallAction, "卸载 Nginx 模块", "uninstall"
-	} else {
-		message += "（Release " + request.Tag + "）"
+	message := "安装并启用 Nginx 模块（Release " + request.Tag + "）"
+	switch action {
+	case nginxModuleUninstallAction:
+		message = "卸载 Nginx 模块"
+	case nginxModuleSwitchAction:
+		message = "切换 Nginx 模块至 " + request.Tag + " 并重启"
 	}
 	if err := s.opRepo.CreateContext(r.Context(), &repo.Operation{ID: opID, Action: action,
 		TargetType: nginxModuleTargetType, TargetID: request.ID, Status: "pending", Actor: "admin",
 		RequestID: middleware.GetRequestID(r.Context()), Message: message, CreatedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
 		finish()
-		WriteError(w, r, http.StatusInternalServerError, app.ErrInternalError, "未建立安装审计记录，未执行安装", nil)
+		WriteError(w, r, http.StatusInternalServerError, app.ErrInternalError, "未建立模块审计记录，未执行操作", nil)
 		return
 	}
 	go func() {
@@ -184,7 +192,9 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 		var result nginxmodule.Result
 		var err error
 		switch {
-		case !uninstall:
+		case action == nginxModuleSwitchAction:
+			result, err = s.agentClient.SwitchNginxModule(s.Context(), request)
+		case action == nginxModuleInstallAction:
 			result, err = s.agentClient.InstallNginxModule(s.Context(), request)
 		case request.ID != nginxmodule.GeoIP2:
 			result, err = s.agentClient.UninstallNginxModule(s.Context(), request)
@@ -198,8 +208,14 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 		saveCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		detail := ""
+		if action == nginxModuleSwitchAction && nginxmodule.ValidTag(result.PreviousTag) {
+			detail = fmt.Sprintf("切换 %s → %s", result.PreviousTag, request.Tag)
+		}
 		if nginxmodule.ValidDigest(result.AssetSHA256) {
-			detail = fmt.Sprintf("模块版本 %s，产物 SHA-256 %s", result.Version, result.AssetSHA256)
+			if detail == "" {
+				detail = "模块版本 " + result.Version
+			}
+			detail += "，产物 SHA-256 " + result.AssetSHA256
 		}
 		switch {
 		case err != nil:
@@ -213,20 +229,20 @@ func (s *Server) handleNginxModuleChange(w http.ResponseWriter, r *http.Request,
 			err = s.opRepo.UpdateErrorContext(saveCtx, opID, "failed", "NGINX_MODULE_ACTION_FAILED", result.Message, detail)
 		}
 		if err != nil {
-			slog.Error("写入模块安装结果失败", "operation_id", opID, "error", err)
+			slog.Error("写入模块操作结果失败", "operation_id", opID, "error", err)
 		}
 	}()
-	writeJSON(w, http.StatusAccepted, Response{RequestID: middleware.GetRequestID(r.Context()), Success: true, Data: nginxModuleJob{ID: opID, ModuleID: request.ID, Action: resultAction, State: "pending"}})
+	writeJSON(w, http.StatusAccepted, Response{RequestID: middleware.GetRequestID(r.Context()), Success: true, Data: nginxModuleJob{ID: opID, ModuleID: request.ID, Action: strings.TrimPrefix(action, "nginx.module."), State: "pending"}})
 }
 
 func (s *Server) handleNginxModuleJob(w http.ResponseWriter, r *http.Request) {
 	op, err := s.opRepo.GetByID(chi.URLParam(r, "operation_id"))
 	if err != nil {
-		WriteError(w, r, http.StatusInternalServerError, app.ErrInternalError, "无法查询模块安装任务", nil)
+		WriteError(w, r, http.StatusInternalServerError, app.ErrInternalError, "无法查询模块任务", nil)
 		return
 	}
-	if op == nil || op.TargetType != nginxModuleTargetType || op.Action != nginxModuleInstallAction && op.Action != nginxModuleUninstallAction {
-		WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "模块安装任务不存在", nil)
+	if op == nil || op.TargetType != nginxModuleTargetType || !slices.Contains(nginxModuleActions, op.Action) {
+		WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "模块任务不存在", nil)
 		return
 	}
 	WriteOK(w, r, moduleJobFromOperation(op))

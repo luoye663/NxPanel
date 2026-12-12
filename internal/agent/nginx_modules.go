@@ -17,21 +17,23 @@ import (
 )
 
 type moduleOffer struct {
-	source        moduleSource
-	status        nginxmodule.Status
-	module        nginxmodule.Module
-	asset         nginxmodule.Asset
-	target        nginxmodule.Target
-	managed       managedModule
-	path          string
-	identity      string
-	confirmation  string
-	receipt       moduleReceipt
-	buildRequest  *nginxmodule.BuildRequest
-	buildStatus   *nginxmodule.BuildStatus
-	buildKeys     string
-	trustExpiry   time.Time
-	catalogExpiry time.Time
+	source         moduleSource
+	previousAsset  nginxmodule.Asset
+	restartService string
+	status         nginxmodule.Status
+	module         nginxmodule.Module
+	asset          nginxmodule.Asset
+	target         nginxmodule.Target
+	managed        managedModule
+	path           string
+	identity       string
+	confirmation   string
+	receipt        moduleReceipt
+	buildRequest   *nginxmodule.BuildRequest
+	buildStatus    *nginxmodule.BuildStatus
+	buildKeys      string
+	trustExpiry    time.Time
+	catalogExpiry  time.Time
 }
 
 func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
@@ -99,8 +101,11 @@ func (s *Server) handleNginxModules(w http.ResponseWriter, r *http.Request) {
 	}
 	crossSource := activeSource.test != s.moduleSource.test
 	for _, module := range modules {
-		_, registered := feed.module(module.ID)
+		entry, registered := feed.module(module.ID)
 		offer := s.describeModuleFor(ctx, instance, version, module, managed[module.ID], activeSource, !local, registered && listing.FeedState == "online" && !crossSource, runtimeErr)
+		if offer.status.Action == "switch" && len(entry.Releases) < 2 {
+			offer.status.Action = ""
+		}
 		if crossSource && runtimeErr == nil {
 			if managed[module.ID].path != "" && offer.status.UninstallConfirmation != "" {
 				offer.status.Reason = "非生产模式：该模块来自本地测试源，卸载全部测试源模块后将自动清理测试源入口并切换为正式源"
@@ -147,16 +152,20 @@ func (s *Server) moduleSnapshotFor(ctx context.Context, allowDevCrossSource bool
 }
 
 func (s *Server) handleNginxModuleInstall(w http.ResponseWriter, r *http.Request) {
-	s.handleNginxModuleAction(w, r, false)
+	s.handleNginxModuleAction(w, r, "install")
+}
+
+func (s *Server) handleNginxModuleSwitch(w http.ResponseWriter, r *http.Request) {
+	s.handleNginxModuleAction(w, r, "switch")
 }
 
 func (s *Server) handleNginxModuleUninstall(w http.ResponseWriter, r *http.Request) {
-	s.handleNginxModuleAction(w, r, true)
+	s.handleNginxModuleAction(w, r, "uninstall")
 }
 
-func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request, uninstall bool) {
+func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request, action string) {
 	var request nginxmodule.InstallRequest
-	if update.Decode(http.MaxBytesReader(w, r.Body, 1024), &request) != nil || !request.Valid(uninstall) {
+	if update.Decode(http.MaxBytesReader(w, r.Body, 1024), &request) != nil || !request.Valid(action == "uninstall") {
 		writeAgentError(w, http.StatusBadRequest, "无效的模块操作确认")
 		return
 	}
@@ -174,7 +183,7 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 	var offer moduleOffer
 	var verifyErr error
 	var ticket string
-	if uninstall {
+	if action == "uninstall" {
 		instance, version, managed, activeSource, runtimeErr := s.moduleSnapshotFor(ctx, true)
 		if runtimeErr == nil && activeSource.test != s.moduleSource.test {
 			if err := activeSource.checkActionJournal(); err != nil {
@@ -190,7 +199,9 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 		ticket = offer.status.UninstallConfirmation
 	} else {
 		offer, verifyErr = s.prepareModuleInstall(ctx, request.ID, request.Tag, true)
-		ticket = offer.confirmation
+		if offer.status.Action == action {
+			ticket = offer.confirmation
+		}
 	}
 	if verifyErr != nil || ticket != request.Confirmation {
 		message := "模块授权、版本、运行时或配置已变化，请重新确认"
@@ -202,9 +213,9 @@ func (s *Server) handleNginxModuleAction(w http.ResponseWriter, r *http.Request,
 		writeAgentOK(w, nginxmodule.Result{State: "failed", Message: message})
 		return
 	}
-	result := s.runModuleAction(ctx, offer, uninstall)
+	result := s.runModuleAction(ctx, offer, action)
 	if result.State != "success" {
-		slog.Warn("Nginx 模块操作未完成", "module", request.ID, "uninstall", uninstall, "state", result.State, "reason", result.Message)
+		slog.Warn("Nginx 模块操作未完成", "module", request.ID, "action", action, "state", result.State, "reason", result.Message)
 	}
 	writeAgentOK(w, result)
 }
@@ -256,6 +267,10 @@ func (s *Server) describeModuleFor(ctx context.Context, instance moduleRuntime, 
 		} else if err := s.uninstallOffer(ctx, source, &offer, target); err == nil {
 			status.UninstallConfirmation = moduleConfirmation(instance, offer.target, offer.identity)
 			status.Version = offer.asset.Version
+			status.CurrentTag = offer.receipt.Tag
+			if loaded && canInstall && module.Kind == nginxmodule.DynamicKind {
+				status.Action = "switch"
+			}
 		} else if reason, fallbackErr := devFallbackUninstallOffer(ctx, source, &offer, target, err); fallbackErr == nil {
 			status.UninstallConfirmation = moduleConfirmation(instance, offer.target, offer.identity)
 			status.Version = offer.asset.Version

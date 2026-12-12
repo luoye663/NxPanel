@@ -87,14 +87,21 @@ func writeTestFixture(input, output, metadata string, sequence uint64) error {
 		releases := []nginxmodule.CatalogRelease{
 			{Tag: def.Version, PublishedAt: now, Assets: assets},
 		}
-		if def.ID != nginxmodule.GeoIP2 {
-			historic := make([]nginxmodule.Asset, len(assets))
-			for i, a := range assets {
-				a.Version = "v0.0.0"
-				historic[i] = a
-				files[filepath.Join("feed", "assets", def.ID, "v0.0.0", a.Name)] = assetFiles[a.Name]
+		// 历史版本使用独立编译的产物，不能只改标签，否则无法验证实际加载的代码。
+		historicDir := filepath.Join(input, "legacy")
+		if _, err := os.Stat(filepath.Join(historicDir, def.ID)); err == nil {
+			historicDef := def
+			historicDef.Version = "v0.0.0"
+			historic, historicFiles, err := collectAssets(historicDir, historicDef)
+			if err != nil {
+				return err
 			}
-			releases = append(releases, nginxmodule.CatalogRelease{Tag: "v0.0.0", PublishedAt: now.Add(-time.Hour), Assets: historic})
+			for name, body := range historicFiles {
+				files[filepath.Join("feed", "assets", def.ID, historicDef.Version, name)] = body
+			}
+			releases = append(releases, nginxmodule.CatalogRelease{Tag: historicDef.Version, PublishedAt: now.Add(-time.Hour), Assets: historic})
+		} else if !os.IsNotExist(err) {
+			return err
 		}
 		modules = append(modules, nginxmodule.CatalogModule{
 			ID:          def.ID,

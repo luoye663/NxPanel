@@ -80,6 +80,7 @@ func (s *Server) handleNginxModulePreflight(w http.ResponseWriter, r *http.Reque
 	offer, err := s.prepareModuleInstall(ctx, id, tag, false)
 	result := nginxmodule.Preflight{
 		Tag:          tag,
+		CurrentTag:   offer.status.CurrentTag,
 		Version:      offer.asset.Version,
 		Runtime:      offer.status.Runtime,
 		OS:           offer.target.OS,
@@ -173,14 +174,25 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 		return offer, fmt.Errorf("模块未登记在可信目录中")
 	}
 	instance, version, managed, runtimeErr := s.moduleSnapshot(ctx)
-	offer = s.describeModule(ctx, instance, version, entry.DisplayModule(), managed[id], false, true, runtimeErr)
+	offer = s.describeModule(ctx, instance, version, entry.DisplayModule(), managed[id], true, true, runtimeErr)
 	offer.buildKeys = feed.policy.Build
 	offer.trustExpiry = feed.policy.ExpiresAt
 	offer.catalogExpiry = feed.catalog.ExpiresAt
-	if offer.status.Action != "install" {
+	if offer.status.Action == "switch" {
+		if tag == offer.status.CurrentTag {
+			return offer, errors.New("已启用所选版本")
+		}
+		offer.restartService, err = instance.moduleRestartService(ctx)
+		if err != nil {
+			return offer, err
+		}
+		offer.previousAsset = offer.asset
+		// 保留旧版本的身份用于确认，预检只应展示目标版本的产物信息。
+		offer.asset = nginxmodule.Asset{}
+	} else if offer.status.Action != "install" {
 		reason := offer.status.Reason
 		if reason == "" {
-			reason = "模块已加载，切换版本前请先卸载"
+			reason = "仅可切换已启用且凭据有效的面板托管动态模块"
 		}
 		return offer, errors.New(reason)
 	}
@@ -231,7 +243,15 @@ func (s *Server) prepareModuleInstall(ctx context.Context, id, tag string, fresh
 		return offer, err
 	}
 	offer.module, offer.asset, offer.target, offer.path, offer.receipt = entry.DisplayModule(), asset, target, path, receipt
-	offer.identity = "install " + sha256Text(entryBytes) + " " + tag + " " + asset.SHA256
+	identity := sha256Text(entryBytes) + " " + tag + " " + asset.SHA256
+	if offer.status.Action == "switch" {
+		if offer.previousAsset.SHA256 == asset.SHA256 {
+			return offer, errors.New("目标版本与当前模块产物相同，无需切换")
+		}
+		offer.identity = "switch " + offer.identity + " " + offer.restartService + " " + identity
+	} else {
+		offer.identity = "install " + identity
+	}
 	offer.confirmation = moduleConfirmation(instance, target, offer.identity)
 	return offer, nil
 }

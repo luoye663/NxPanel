@@ -77,6 +77,10 @@ func (c *Client) NginxModulePreflight(ctx context.Context, id, tag string) (ngin
 	return resp.Data, nil
 }
 
+func (c *Client) SwitchNginxModule(ctx context.Context, request nginxmodule.InstallRequest) (nginxmodule.Result, error) {
+	return c.nginxModuleAction(ctx, "switch", request)
+}
+
 func (c *Client) UninstallNginxModule(ctx context.Context, request nginxmodule.InstallRequest) (nginxmodule.Result, error) {
 	return c.nginxModuleAction(ctx, "uninstall", request)
 }

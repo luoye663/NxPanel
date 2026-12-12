@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -113,10 +114,18 @@ func (r *OperationRepo) GetByID(id string) (*Operation, error) {
 	return op, nil
 }
 
-func (r *OperationRepo) LatestByActions(ctx context.Context, targetType, firstAction, secondAction string) (*Operation, error) {
+func (r *OperationRepo) LatestByActions(ctx context.Context, targetType string, actions ...string) (*Operation, error) {
+	if len(actions) == 0 {
+		return nil, nil
+	}
+	args := []any{targetType}
+	for _, action := range actions {
+		args = append(args, action)
+	}
+	placeholders := strings.Repeat("?,", len(actions)-1) + "?"
 	return scanOperation(r.db.QueryRowContext(ctx, `SELECT `+operationFields+` FROM operations
-		WHERE target_type = ? AND action IN (?, ?) ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-		targetType, firstAction, secondAction))
+		WHERE target_type = ? AND action IN (`+placeholders+`) ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+		args...))
 }
 
 func (r *OperationRepo) InterruptAction(ctx context.Context, action, code, message string) error {

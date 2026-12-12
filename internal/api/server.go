@@ -149,7 +149,7 @@ func (s *Server) StartPreparedRuntime() error { return s.startRuntime(true) }
 
 func (s *Server) startRuntime(prepared bool) error {
 	if s.opRepo != nil {
-		for _, action := range []string{nginxModuleInstallAction, nginxModuleUninstallAction} {
+		for _, action := range nginxModuleActions {
 			if err := s.opRepo.InterruptAction(s.Context(), action, nginxModuleUnconfirmed, "面板重启前未确认模块操作结果，请刷新模块状态并检查 Nginx"); err != nil {
 				slog.Warn("无法恢复模块任务状态", "error", err)
 			}
