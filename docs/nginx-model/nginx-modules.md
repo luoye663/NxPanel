@@ -78,11 +78,22 @@ make dev ROLE=signer
 
 回到主仓库启动 `module_dev` Agent（**无需任何构建令牌**；测试源隔离在 `/var/lib/nxpanel-nginx-modules-test/`）：
 
+本地调试命令:
 ```sh
 export NXPANEL_MODULE_TEST_STORE='http://127.0.0.1:8080'
 export NXPANEL_MODULE_TEST_ROOT_KEY="$(cat local-module-repos/nginx-module-builder/.dev/keys/root/trust.pub)"
 make run-agent BUILD_TAGS=module_dev
 ```
+
+本地连接生产环境调试命令:
+```sh
+unset NXPANEL_MODULE_TEST_STORE NXPANEL_MODULE_TEST_ROOT_KEY
+export NXPANEL_MODULE_STORE_URL='https://nx-ng-model-builder.326333.xyz'
+export NXPANEL_ROOT_PUBLIC_KEY="$(cat keys/root/trust.pub)"
+make run-agent
+```
+
+> 正式模式读写 /var/lib/nxpanel-nginx-modules（测试模式是 /var/lib/nxpanel-nginx-modules-test）
 
 另开终端启动后端 API（`make run-api`）和前端（或已构建静态资源），打开面板 **Nginx 管理 → 模块管理**（`/nginx?tab=modules`）：
 
