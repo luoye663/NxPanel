@@ -15,58 +15,7 @@ type backupDirInfo struct {
 }
 
 func cleanupOldBackups(backupBase string, maxCount int, maxAge time.Duration) {
-	if maxCount <= 0 || maxAge <= 0 {
-		return
-	}
-
-	entries, err := os.ReadDir(backupBase)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			slog.Error("读取备份目录失败", "path", backupBase, "error", err)
-		}
-		return
-	}
-
-	var dirs []backupDirInfo
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		dirs = append(dirs, backupDirInfo{
-			name:    e.Name(),
-			modTime: info.ModTime(),
-		})
-	}
-
-	if len(dirs) <= maxCount {
-		return
-	}
-
-	sort.Slice(dirs, func(i, j int) bool {
-		return dirs[i].modTime.After(dirs[j].modTime)
-	})
-
-	cutoff := time.Now().Add(-maxAge)
-	var removed int
-	for i := maxCount; i < len(dirs); i++ {
-		if dirs[i].modTime.Before(cutoff) {
-			fullPath := filepath.Join(backupBase, dirs[i].name)
-			if err := os.RemoveAll(fullPath); err != nil {
-				slog.Error("清理备份目录失败", "path", fullPath, "error", err)
-				continue
-			}
-			slog.Info("已清理旧备份目录", "path", fullPath, "mod_time", dirs[i].modTime.Format(time.RFC3339))
-			removed++
-		}
-	}
-
-	if removed > 0 {
-		slog.Info("备份清理完成", "total", len(dirs), "removed", removed, "remaining", len(dirs)-removed)
-	}
+	cleanupOldBackupsWithLog(backupBase, maxCount, maxAge, "")
 }
 
 func cleanupOldBackupsWithLog(backupBase string, maxCount int, maxAge time.Duration, taskLogDir string) {
@@ -125,6 +74,10 @@ func cleanupOldBackupsWithLog(backupBase string, maxCount int, maxAge time.Durat
 	}
 
 	if removed > 0 {
+		if taskLogDir == "" {
+			slog.Info("备份清理完成", "total", len(dirs), "removed", removed, "remaining", len(dirs)-removed)
+			return
+		}
 		msg := fmt.Sprintf("备份清理完成: total=%d, removed=%d, remaining=%d", len(dirs), removed, len(dirs)-removed)
 		slog.Info(msg)
 		writeTaskLog(tlc, "info", msg)

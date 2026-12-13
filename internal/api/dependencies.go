@@ -256,7 +256,7 @@ func (s *Server) initAgentBackedServices(r repos) error {
 	s.acmeSvc = acme.NewService(
 		s.rootCtx, s.cfg.API.AsyncJobs.ACMEMaxConcurrent,
 		r.site, r.ssl, r.certificate, r.acme, s.opRepo,
-		&acmeAgentAdapter{client: s.agentClient},
+		&acmeAgentAdapter{sslAgentAdapter: sslAgent},
 		s.sslSvc,
 		s.sseHub, s.cfg,
 	)
