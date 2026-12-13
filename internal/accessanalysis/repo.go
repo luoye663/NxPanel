@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -293,7 +294,7 @@ func (r *Repo) Jobs(ctx context.Context, siteID string, page, pageSize int) (*Pa
 	defer rows.Close()
 	items := []Job{}
 	for rows.Next() {
-		job, err := scanJobRows(rows)
+		job, err := scanJob(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -333,19 +334,12 @@ func (r *Repo) CleanupSite(ctx context.Context, siteID string, settings *Setting
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM access_analysis_entries WHERE site_id = ? AND ts < ?`, siteID, entriesCutoffTS); err != nil {
 		return err
 	}
-	return r.cleanupEntriesLimit(ctx, siteID, settings.MaxEntries)
+	return cleanupEntriesLimit(ctx, r.db, siteID, settings.MaxEntries)
 }
 
-func (r *Repo) cleanupEntriesLimit(ctx context.Context, siteID string, maxEntries int) error {
-	if maxEntries <= 0 {
-		_, err := r.db.ExecContext(ctx, `DELETE FROM access_analysis_entries WHERE site_id = ?`, siteID)
-		return err
-	}
-	_, err := r.db.ExecContext(ctx, `DELETE FROM access_analysis_entries WHERE site_id = ? AND id NOT IN (SELECT id FROM access_analysis_entries WHERE site_id = ? ORDER BY ts DESC, id DESC LIMIT ?)`, siteID, siteID, maxEntries)
-	return err
-}
-
-func cleanupEntriesLimit(ctx context.Context, tx *sql.Tx, siteID string, maxEntries int) error {
+func cleanupEntriesLimit(ctx context.Context, tx interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, siteID string, maxEntries int) error {
 	if maxEntries <= 0 {
 		_, err := tx.ExecContext(ctx, `DELETE FROM access_analysis_entries WHERE site_id = ?`, siteID)
 		return err
@@ -355,37 +349,39 @@ func cleanupEntriesLimit(ctx context.Context, tx *sql.Tx, siteID string, maxEntr
 }
 
 func limitPaths(items []PathStat, topN int) []PathStat {
-	if topN <= 0 || len(items) == 0 {
-		return nil
-	}
-	sorted := append([]PathStat(nil), items...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Requests > sorted[j].Requests })
-	counts := map[string]int{}
-	limited := make([]PathStat, 0, min(len(sorted), topN))
-	for _, item := range sorted {
-		if counts[item.Date] >= topN {
-			continue
-		}
-		counts[item.Date]++
-		limited = append(limited, item)
-	}
-	return limited
+	return dailyTop(items, topN, func(p *PathStat) (string, int64) { return p.Date, p.Requests })
 }
 
 func limitIPs(items []IPStat, topN int) []IPStat {
+	return dailyTop(items, topN, func(p *IPStat) (string, int64) { return p.Date, p.Requests })
+}
+
+// Agent 通常已按请求数降序返回。仅在乱序时复制并稳定排序，保留同频记录的原始次序。
+// 每个日期独立计数，不能直接截取整个时间范围的前 N 条。
+func dailyTop[T any](items []T, topN int, key func(*T) (string, int64)) []T {
 	if topN <= 0 || len(items) == 0 {
 		return nil
 	}
-	sorted := append([]IPStat(nil), items...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Requests > sorted[j].Requests })
+	less := func(i, j int) bool {
+		_, a := key(&items[i])
+		_, b := key(&items[j])
+		return a > b
+	}
+	if !sort.SliceIsSorted(items, less) {
+		items = slices.Clone(items)
+		sort.SliceStable(items, less)
+	}
+	if len(items) <= topN {
+		return items
+	}
 	counts := map[string]int{}
-	limited := make([]IPStat, 0, min(len(sorted), topN))
-	for _, item := range sorted {
-		if counts[item.Date] >= topN {
-			continue
+	limited := make([]T, 0, topN)
+	for i := range items {
+		date, _ := key(&items[i])
+		if counts[date] < topN {
+			counts[date]++
+			limited = append(limited, items[i])
 		}
-		counts[item.Date]++
-		limited = append(limited, item)
 	}
 	return limited
 }
@@ -492,7 +488,7 @@ func (r *Repo) count(ctx context.Context, table, where string, args []any) (int6
 	err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" "+where, args...).Scan(&total)
 	return total, err
 }
-func scanJob(row *sql.Row) (*Job, error) {
+func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	job := &Job{}
 	err := row.Scan(&job.ID, &job.SiteID, &job.Trigger, &job.RangeStart, &job.RangeEnd, &job.Status, &job.ScannedLines, &job.SkippedLines, &job.DurationMS, &job.ErrorMessage, &job.CreatedAt, &job.FinishedAt)
 	if err == sql.ErrNoRows {
@@ -500,10 +496,7 @@ func scanJob(row *sql.Row) (*Job, error) {
 	}
 	return job, err
 }
-func scanJobRows(rows *sql.Rows) (*Job, error) {
-	job := &Job{}
-	return job, rows.Scan(&job.ID, &job.SiteID, &job.Trigger, &job.RangeStart, &job.RangeEnd, &job.Status, &job.ScannedLines, &job.SkippedLines, &job.DurationMS, &job.ErrorMessage, &job.CreatedAt, &job.FinishedAt)
-}
+
 func dateWhere(siteID string, q Query) (string, []any) {
 	where := "WHERE site_id = ?"
 	args := []any{siteID}

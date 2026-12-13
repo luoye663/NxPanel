@@ -22,7 +22,7 @@ const certificateSelect = `SELECT id, name, domains_json, issuer, subject,
 
 func scanCertificate(row scanner) (*Certificate, error) {
 	c := &Certificate{}
-	err := row.Scan(
+	err := scanFields(row,
 		&c.ID, &c.Name, &c.DomainsJSON, &c.Issuer, &c.Subject,
 		&c.NotBefore, &c.NotAfter, &c.CertSHA256, &c.KeySHA256,
 		&c.CertPath, &c.KeyPath,

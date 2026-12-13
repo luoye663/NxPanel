@@ -29,7 +29,7 @@ func scanSite(row scanner) (*Site, error) {
 	var accessLogInt, autoindexInt, autoindexExactSizeInt, autoindexLocaltimeInt int
 	var bindingsJSON, accessLimitPath, hotlinkPath sql.NullString
 
-	err := row.Scan(
+	err := scanFields(row,
 		&s.ID, &s.PrimaryDomain, &s.DomainsJSON, &bindingsJSON, &s.Status,
 		&s.HTTPPort, &s.HTTPSPort, &s.RootPath, &s.IndexFiles,
 		&accessLogInt, &s.AccessLogPath, &s.ErrorLogPath,

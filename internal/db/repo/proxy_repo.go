@@ -31,7 +31,7 @@ func scanProxy(row scanner) (*SiteProxy, error) {
 	var enabledInt, sslVerifyInt, wsInt, cacheEnabledInt, authEnabledInt int
 	var upstreamID sql.NullString
 
-	err := row.Scan(
+	err := scanFields(row,
 		&p.ID, &p.SiteID, &p.Name, &enabledInt, &p.LocationPath, &p.UpstreamURL, &upstreamID, &p.UpstreamScheme,
 		&p.ProxySSLServerName, &sslVerifyInt, &p.ProxySSLTrustedCertificate, &p.ProxySSLVerifyDepth, &p.HostHeader,
 		&wsInt, &p.ConnectTimeout, &p.SendTimeout, &p.ReadTimeout,
