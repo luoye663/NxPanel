@@ -339,3 +339,81 @@ func testArchiveConfig(maxInput string) *app.Config {
 	cfg.Agent.Archive.MaxInputSize = maxInput
 	return cfg
 }
+
+func BenchmarkArchiveSmallFiles(b *testing.B) {
+	dir := b.TempDir()
+	root := filepath.Join(dir, "files")
+	if err := os.Mkdir(root, 0700); err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 1000; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprint(i)), []byte("hello"), 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		compress func(context.Context, []string, string, archiveLimits) error
+	}{{"zip", compressToZipWithLimits}, {"tar.gz", compressToTarGzWithLimits}} {
+		b.Run(tc.name, func(b *testing.B) {
+			output := filepath.Join(dir, "archive."+tc.name)
+			for b.Loop() {
+				if err := tc.compress(b.Context(), []string{root}, output, defaultArchiveLimits()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestArchiveMultipleFilesRoundTrip(t *testing.T) {
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, "src")
+			if err := os.MkdirAll(filepath.Join(src, "empty"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			// 跨过 32 KiB 缓冲区边界，同时避免重复字符触发压缩比限制。
+			var body strings.Builder
+			for i := 0; i < 10000; i++ {
+				fmt.Fprintln(&body, i)
+			}
+			files := map[string]string{"a": body.String(), "b": "short", "c": ""}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archive := filepath.Join(dir, "out."+format)
+			dest := filepath.Join(dir, "dest")
+			policy := NewPathPolicy([]string{dir})
+			compress := compressToZipWithLimits
+			if format == "tar.gz" {
+				compress = compressToTarGzWithLimits
+			}
+			limits := defaultArchiveLimits()
+			if err := compress(t.Context(), []string{src}, archive, limits); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if format == "tar.gz" {
+				err = extractTarWithLimits(t.Context(), policy, archive, dest, true, limits)
+			} else {
+				err = extractZipWithLimits(t.Context(), policy, archive, dest, limits)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(filepath.Join(dest, "src", "empty")); err != nil || !info.IsDir() {
+				t.Fatal("空目录未保留")
+			}
+			for name, want := range files {
+				got, err := os.ReadFile(filepath.Join(dest, "src", name))
+				if err != nil || string(got) != want {
+					t.Fatalf("归档条目 %s 内容不一致: %v", name, err)
+				}
+			}
+		})
+	}
+}
