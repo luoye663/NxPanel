@@ -71,6 +71,10 @@ func TestProxyRepoDirectAndManagedCRUDAndReferences(t *testing.T) {
 	if err != nil || len(listed) != 2 {
 		t.Fatalf("list=%#v err=%v", listed, err)
 	}
+	first, err := proxies.GetBySiteID("site_proxy")
+	if err != nil || first == nil || first.ID != listed[0].ID {
+		t.Fatalf("首条反代与列表排序不一致: %+v %v", first, err)
+	}
 	refs, err := upstreams.CountReferences(ctx, id)
 	if err != nil || refs != 1 {
 		t.Fatalf("references=%d err=%v", refs, err)

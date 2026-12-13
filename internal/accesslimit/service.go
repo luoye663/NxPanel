@@ -16,9 +16,11 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/sites"
 )
 
 type siteGetter interface {
+	Exists(string) (bool, error)
 	GetByID(id string) (*repo.Site, error)
 }
 
@@ -265,12 +267,8 @@ func ipLimitRuleToResponse(r *repo.SiteIPWhitelistRule) *IPLimitRuleResponse {
 
 func (svc *Service) ListAuthAccounts(siteID string) ([]*AuthAccountResponse, error) {
 	if siteID != "" {
-		site, err := svc.siteRepo.GetByID(siteID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		if site == nil {
-			return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+			return nil, err
 		}
 	}
 	accounts, err := svc.accountRepo.ListForSite(siteID)
@@ -394,12 +392,8 @@ func (svc *Service) DeleteAuthAccount(ctx context.Context, siteID, accountID str
 }
 
 func (svc *Service) ListAuthRules(siteID string) ([]*AuthRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	rules, err := svc.authRuleRepo.ListBySiteID(siteID)
@@ -624,12 +618,8 @@ func (svc *Service) DeleteAuthRule(ctx context.Context, siteID, ruleID string, r
 }
 
 func (svc *Service) ListDenyRules(siteID string) ([]*DenyRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	rules, err := svc.denyRuleRepo.ListBySiteID(siteID)
@@ -645,12 +635,8 @@ func (svc *Service) ListDenyRules(siteID string) ([]*DenyRuleResponse, error) {
 }
 
 func (svc *Service) ListIPLimitRules(siteID string) ([]*IPLimitRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 	if svc.ipWhitelistRuleRepo == nil {
 		return []*IPLimitRuleResponse{}, nil
@@ -1191,12 +1177,8 @@ func (svc *Service) buildAccountFromRequest(currentSiteID, excludeID, scope, sit
 		}
 	}
 	if scope == "site" {
-		site, err := svc.siteRepo.GetByID(siteID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		if site == nil {
-			return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+			return nil, err
 		}
 	}
 	enabled := true

@@ -22,6 +22,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
 	"github.com/luoye663/nxpanel/internal/security"
+	"github.com/luoye663/nxpanel/internal/sites"
 )
 
 // Service 反向代理业务服务
@@ -178,12 +179,8 @@ type AuthAccountResponse struct {
 
 // List 列出站点的所有反向代理配置
 func (svc *Service) List(siteID string) ([]*ProxyResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	proxies, err := svc.proxyRepo.ListBySiteID(siteID)
@@ -207,12 +204,8 @@ func (svc *Service) List(siteID string) ([]*ProxyResponse, error) {
 
 // Get 获取单个反向代理配置
 func (svc *Service) Get(siteID, proxyID string) (*ProxyResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	proxy, err := svc.proxyRepo.GetByID(proxyID)
