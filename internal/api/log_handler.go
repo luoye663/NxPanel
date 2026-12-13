@@ -27,20 +27,7 @@ func (s *Server) handleLogGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logType := r.URL.Query().Get("type")
-	if logType == "" {
-		logType = "access"
-	}
-
-	linesStr := r.URL.Query().Get("lines")
-	lines := 200
-	if linesStr != "" {
-		if n, err := strconv.Atoi(linesStr); err == nil {
-			lines = n
-		}
-	}
-
-	result, err := s.logsSvc.Get(r.Context(), siteID, logType, lines)
+	result, err := s.logsSvc.Get(r.Context(), siteID, queryLogType(r), parseLines(r, 200))
 	writeResult(w, r, result, err)
 }
 
@@ -102,23 +89,42 @@ func (s *Server) handleRotatedLogDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
+	siteID, logType := chi.URLParam(r, "site_id"), queryLogType(r)
+	s.streamLog(w, r, func() ([]string, error) {
+		result, err := s.logsSvc.Get(r.Context(), siteID, logType, 50)
+		if err != nil {
+			return nil, err
+		}
+		return result.Lines, nil
+	})
+}
+
+// 站点和服务日志共用连接配额、心跳和串行写入。首批读取失败时沿用原有的静默重试行为。
+func (s *Server) streamLog(w http.ResponseWriter, r *http.Request, tail func() ([]string, error)) {
 	resp, ok := s.openSSEResponse(w, r)
 	if !ok {
 		return
 	}
 	defer resp.Close()
-	logType := queryLogType(r)
-	from := r.URL.Query().Get("from")
 	last := ""
-	if from != "end" {
-		if result, err := s.logsSvc.Get(r.Context(), chi.URLParam(r, "site_id"), logType, 50); err == nil {
-			for _, line := range result.Lines {
-				if resp.WriteFrame(sseEventFrame("line", line)) != nil {
-					return
-				}
-				last = line
+	send := func(initial bool) error {
+		lines, err := tail()
+		if err != nil {
+			if initial {
+				return nil
 			}
+			return resp.WriteFrame(sseEventFrame("error", err.Error()))
 		}
+		for _, line := range newLinesAfter(lines, last) {
+			if err := resp.WriteFrame(sseEventFrame("line", line)); err != nil {
+				return err
+			}
+			last = line
+		}
+		return nil
+	}
+	if r.URL.Query().Get("from") != "end" && send(true) != nil {
+		return
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	heartbeat := time.NewTicker(20 * time.Second)
@@ -126,6 +132,8 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	defer heartbeat.Stop()
 	for {
 		select {
+		case <-s.Context().Done():
+			return
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
@@ -133,18 +141,8 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
-			result, err := s.logsSvc.Get(r.Context(), chi.URLParam(r, "site_id"), logType, 50)
-			if err != nil {
-				if resp.WriteFrame(sseEventFrame("error", err.Error())) != nil {
-					return
-				}
-				continue
-			}
-			for _, line := range newLinesAfter(result.Lines, last) {
-				if resp.WriteFrame(sseEventFrame("line", line)) != nil {
-					return
-				}
-				last = line
+			if send(false) != nil {
+				return
 			}
 		}
 	}

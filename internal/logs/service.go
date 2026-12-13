@@ -93,9 +93,9 @@ type GetResponse struct {
 // type 参数: access 或 error
 // lines 参数: 返回行数，默认 200，最大 1000
 func (svc *Service) Get(ctx context.Context, siteID, logType string, lines int) (*GetResponse, error) {
-	// 校验日志类型
-	if logType != "access" && logType != "error" {
-		return nil, app.NewAppError(app.ErrBadRequest, "type 参数必须是 access 或 error", nil)
+	logPath, err := svc.resolveLogPath(siteID, logType, "")
+	if err != nil {
+		return nil, err
 	}
 
 	// 校验行数
@@ -104,25 +104,6 @@ func (svc *Service) Get(ctx context.Context, siteID, logType string, lines int) 
 	}
 	if lines > maxLinesLimit {
 		lines = maxLinesLimit
-	}
-
-	// 获取站点
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
-	}
-
-	// 确定日志路径
-	logPath := site.AccessLogPath
-	if logType == "error" {
-		logPath = site.ErrorLogPath
-	}
-	if logPath == "" {
-		return nil, app.NewAppError(app.ErrNotFound,
-			fmt.Sprintf("站点未配置 %s log 路径", logType), nil)
 	}
 
 	// 调用 agent tail
@@ -223,13 +204,6 @@ func (svc *Service) DeleteRotated(ctx context.Context, siteID, logType, name, re
 	basePath, err := svc.resolveLogPath(siteID, logType, "")
 	if err != nil {
 		return err
-	}
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return app.NewAppError(app.ErrNotFound, "站点不存在", nil)
 	}
 	opID := app.NewOperationID()
 	_ = svc.opRepo.Create(&repo.Operation{ID: opID, Action: "site.log.delete_rotated", TargetType: "site", TargetID: siteID, Status: "pending", RequestID: requestID, Actor: "admin", Message: fmt.Sprintf("删除历史 %s 日志 %s", logType, name), CreatedAt: time.Now().UTC().Format(time.RFC3339)})

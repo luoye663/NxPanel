@@ -1,8 +1,8 @@
 import { Button, Group, SegmentedControl, Select } from '@mantine/core'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { IconPlayerPlay, IconPlayerStop, IconRefresh, IconTrash } from '@tabler/icons-react'
-import { useEffect, useState } from 'react'
-import { withGatePrefix } from '@/api/gate'
+import { useState } from 'react'
+import { useLogStream } from '@/hooks/useLogStream'
 import { clearServiceLog, getServiceLog } from '@/api/logs'
 import { ErrorAlert } from '@/components/common/ErrorAlert'
 import { confirmDanger } from '@/utils/confirm'
@@ -22,8 +22,7 @@ export function ServiceLogTab() {
   const queryClient = useQueryClient()
   const [service, setService] = useState('api')
   const [lines, setLines] = useState(DEFAULT_LOG_LINES)
-  const [streaming, setStreaming] = useState(false)
-  const [streamLines, setStreamLines] = useState<string[]>([])
+  const { streaming, streamLines, toggle, clear } = useLogStream(`/system/service-logs/stream?service=${service}&from=tail`)
   const logQuery = useQuery({
     queryKey: ['service-log', service, lines],
     queryFn: () => getServiceLog({ service, lines }),
@@ -33,27 +32,10 @@ export function ServiceLogTab() {
     mutationFn: () => clearServiceLog({ service }),
     onSuccess: async () => {
       notifySuccess({ message: '日志已清空' })
-      setStreamLines([])
+      clear()
       await queryClient.invalidateQueries({ queryKey: ['service-log', service] })
     },
   })
-
-  useEffect(() => {
-    setStreaming(false)
-    setStreamLines([])
-  }, [service])
-
-  useEffect(() => {
-    if (!streaming) return
-    const source = new EventSource(withGatePrefix(`/system/service-logs/stream?service=${service}&from=tail`))
-    source.addEventListener('line', (event) => {
-      const payload = JSON.parse((event as MessageEvent).data) as { line: string }
-      // 运行日志实时追踪只保留最近 1000 行，避免长时间打开页面造成内存增长。
-      setStreamLines((current) => [...current, payload.line].slice(-1000))
-    })
-    source.addEventListener('error', () => source.close())
-    return () => source.close()
-  }, [service, streaming])
 
   function handleClear() {
     confirmDanger({
@@ -75,7 +57,7 @@ export function ServiceLogTab() {
         <Group gap="xs">
           <Select w={110} data={lineOptions} value={String(lines)} allowDeselect={false} onChange={(value) => value && setLines(Number(value))} />
           <Button variant="light" leftSection={<IconRefresh size={16} />} disabled={streaming} loading={!streaming && logQuery.isFetching} onClick={() => logQuery.refetch()}>刷新</Button>
-          <Button variant={streaming ? 'filled' : 'light'} leftSection={streaming ? <IconPlayerStop size={16} /> : <IconPlayerPlay size={16} />} onClick={() => setStreaming((value) => !value)}>{streaming ? '停止追踪' : '实时追踪'}</Button>
+          <Button variant={streaming ? 'filled' : 'light'} leftSection={streaming ? <IconPlayerStop size={16} /> : <IconPlayerPlay size={16} />} onClick={toggle}>{streaming ? '停止追踪' : '实时追踪'}</Button>
           <Button color="red" variant="light" leftSection={<IconTrash size={16} />} loading={clearMutation.isPending} onClick={handleClear}>清空日志</Button>
         </Group>
       </Group>

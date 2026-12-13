@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 )
@@ -80,53 +79,13 @@ func (s *Server) handleServiceLogStream(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, r, http.StatusBadRequest, "BAD_REQUEST", "service 必须是 api 或 agent", nil)
 		return
 	}
-	resp, ok := s.openSSEResponse(w, r)
-	if !ok {
-		return
-	}
-	defer resp.Close()
-
-	last := ""
-	if r.URL.Query().Get("from") != "end" {
-		if result, err := s.agentClient.ServiceLogTail(r.Context(), &agentclient.ServiceLogRequest{Service: service, MaxLines: 50}); err == nil {
-			for _, line := range result.Lines {
-				if resp.WriteFrame(sseEventFrame("line", line)) != nil {
-					return
-				}
-				last = line
-			}
+	s.streamLog(w, r, func() ([]string, error) {
+		result, err := s.agentClient.ServiceLogTail(r.Context(), &agentclient.ServiceLogRequest{Service: service, MaxLines: 50})
+		if err != nil {
+			return nil, err
 		}
-	}
-
-	ticker := time.NewTicker(2 * time.Second)
-	heartbeat := time.NewTicker(20 * time.Second)
-	defer ticker.Stop()
-	defer heartbeat.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-heartbeat.C:
-			if resp.WriteFrame(sseHeartbeatFrame) != nil {
-				return
-			}
-		case <-ticker.C:
-			result, err := s.agentClient.ServiceLogTail(r.Context(), &agentclient.ServiceLogRequest{Service: service, MaxLines: 50})
-			if err != nil {
-				if resp.WriteFrame(sseEventFrame("error", err.Error())) != nil {
-					return
-				}
-				continue
-			}
-			// 与站点日志追踪一致：根据最后一行去重，只把新增内容推给前端。
-			for _, line := range newLinesAfter(result.Lines, last) {
-				if resp.WriteFrame(sseEventFrame("line", line)) != nil {
-					return
-				}
-				last = line
-			}
-		}
-	}
+		return result.Lines, nil
+	})
 }
 
 func (s *Server) handleTaskLogTypes(w http.ResponseWriter, r *http.Request) {

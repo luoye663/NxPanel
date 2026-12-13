@@ -2,7 +2,7 @@ import { ActionIcon, Badge, Button, Group, Menu, Modal, SegmentedControl, Select
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { IconDotsVertical, IconDownload, IconHistory, IconPlayerPlay, IconPlayerStop, IconRefresh, IconSearch, IconTrash } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
-import { withGatePrefix } from '@/api/gate'
+import { useLogStream } from '@/hooks/useLogStream'
 import { deleteRotatedLog, downloadLog, getLogs, getRotatedLogs, getRotatedLogTail, searchLogs, truncateLog, type RotatedLogItem } from '@/api/logs'
 import type { SiteDetail } from '@/api/types'
 import { ErrorAlert } from '@/components/common/ErrorAlert'
@@ -28,8 +28,7 @@ export function SiteLogsTab({ site }: SiteLogsTabProps) {
   const [filteredLines, setFilteredLines] = useState<string[] | null>(null)
   const [historyOpened, setHistoryOpened] = useState(false)
   const [selectedRotated, setSelectedRotated] = useState<RotatedLogItem | null>(null)
-  const [streaming, setStreaming] = useState(false)
-  const [streamLines, setStreamLines] = useState<string[]>([])
+  const { streaming, streamLines, toggle, stop } = useLogStream(`/sites/${site.id}/logs/stream?type=${logType}&from=tail`)
   const logsQueryKey = ['site-detail', site.id, 'logs', logType, lines] as const
   const logsQuery = useQuery({ queryKey: logsQueryKey, queryFn: () => getLogs(site.id, { type: logType, lines }), enabled: !selectedRotated && !streaming })
   const rotatedQuery = useQuery({ queryKey: ['site-detail', site.id, 'logs', logType, 'rotated'], queryFn: () => getRotatedLogs(site.id, { type: logType }), enabled: historyOpened })
@@ -40,21 +39,7 @@ export function SiteLogsTab({ site }: SiteLogsTabProps) {
   useEffect(() => {
     setFilteredLines(null)
     setSelectedRotated(null)
-    setStreaming(false)
-    setStreamLines([])
   }, [logType, site.id])
-
-  useEffect(() => {
-    if (!streaming || selectedRotated) return
-    const source = new EventSource(withGatePrefix(`/sites/${site.id}/logs/stream?type=${logType}&from=tail`))
-    source.addEventListener('line', (event) => {
-      const payload = JSON.parse((event as MessageEvent).data) as { line: string }
-      // 实时追踪只保留最近 1000 行，避免长时间打开页面造成前端内存持续增长。
-      setStreamLines((current) => [...current, payload.line].slice(-1000))
-    })
-    source.addEventListener('error', () => source.close())
-    return () => source.close()
-  }, [logType, selectedRotated, site.id, streaming])
 
   function handleTruncate() {
     confirmDanger({
@@ -93,7 +78,7 @@ export function SiteLogsTab({ site }: SiteLogsTabProps) {
     const result = await getRotatedLogTail(site.id, { type: logType, name: item.name, lines })
     setSelectedRotated(item)
     setFilteredLines(result.lines)
-    setStreaming(false)
+    stop()
     setHistoryOpened(false)
   }
 
@@ -146,7 +131,7 @@ export function SiteLogsTab({ site }: SiteLogsTabProps) {
           <Select w={112} data={lineOptions} value={String(lines)} allowDeselect={false} onChange={(value) => value && setLines(Number(value))} />
           <Group gap="xs" justify="flex-end">
             <Button variant="light" leftSection={<IconRefresh size={16} />} disabled={!!selectedRotated || streaming} loading={!streaming && logsQuery.isFetching} onClick={() => logsQuery.refetch()}>刷新</Button>
-            <Button variant={streaming ? 'filled' : 'light'} leftSection={streaming ? <IconPlayerStop size={16} /> : <IconPlayerPlay size={16} />} disabled={!!selectedRotated} onClick={() => setStreaming((value) => !value)}>{streaming ? '停止追踪' : '实时追踪'}</Button>
+            <Button variant={streaming ? 'filled' : 'light'} leftSection={streaming ? <IconPlayerStop size={16} /> : <IconPlayerPlay size={16} />} disabled={!!selectedRotated} onClick={toggle}>{streaming ? '停止追踪' : '实时追踪'}</Button>
             <Menu position="top-end" withinPortal>
               <Menu.Target>
                 <ActionIcon variant="light" aria-label="更多日志操作"><IconDotsVertical size={16} /></ActionIcon>
