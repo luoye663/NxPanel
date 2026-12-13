@@ -272,12 +272,7 @@ func (s *Server) handleNginxConfGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.nginxconfSvc.GetNginxConf(r.Context())
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleNginxConfSave(w http.ResponseWriter, r *http.Request) {
@@ -292,12 +287,7 @@ func (s *Server) handleNginxConfSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.nginxconfSvc.SaveNginxConf(r.Context(), &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // ============================================================
@@ -311,12 +301,7 @@ func (s *Server) handleNginxParametersGet(w http.ResponseWriter, r *http.Request
 	}
 
 	result, err := s.nginxconfSvc.GetNginxParameters(r.Context())
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleNginxParametersSave(w http.ResponseWriter, r *http.Request) {
@@ -331,10 +316,5 @@ func (s *Server) handleNginxParametersSave(w http.ResponseWriter, r *http.Reques
 	}
 
 	result, err := s.nginxconfSvc.SaveNginxParameters(r.Context(), &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }

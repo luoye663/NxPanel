@@ -378,11 +378,7 @@ func writeAppError(w http.ResponseWriter, r *http.Request, err error) {
 
 func (s *Server) handleImportScan(w http.ResponseWriter, r *http.Request) {
 	result, err := s.siteSvc.ImportScan(r.Context(), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // ============================================================

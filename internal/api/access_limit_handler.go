@@ -18,11 +18,7 @@ func (s *Server) handleAuthAccountList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.accessLimitSvc.ListAuthAccounts(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAuthAccountCreate(w http.ResponseWriter, r *http.Request) {
@@ -55,11 +51,7 @@ func (s *Server) handleAuthAccountUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result, err := s.accessLimitSvc.UpdateAuthAccount(r.Context(), siteID, accountID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAuthAccountDelete(w http.ResponseWriter, r *http.Request) {
@@ -84,12 +76,7 @@ func (s *Server) handleAuthRuleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.accessLimitSvc.ListAuthRules(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAuthRuleCreate(w http.ResponseWriter, r *http.Request) {
@@ -127,12 +114,7 @@ func (s *Server) handleAuthRuleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.accessLimitSvc.UpdateAuthRule(r.Context(), siteID, ruleID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAuthRuleDelete(w http.ResponseWriter, r *http.Request) {
@@ -159,12 +141,7 @@ func (s *Server) handleDenyRuleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.accessLimitSvc.ListDenyRules(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleDenyRuleCreate(w http.ResponseWriter, r *http.Request) {
@@ -202,12 +179,7 @@ func (s *Server) handleDenyRuleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.accessLimitSvc.UpdateDenyRule(r.Context(), siteID, ruleID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleDenyRuleDelete(w http.ResponseWriter, r *http.Request) {
@@ -233,11 +205,7 @@ func (s *Server) handleIPLimitRuleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.accessLimitSvc.ListIPLimitRules(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleIPLimitRuleCreate(w http.ResponseWriter, r *http.Request) {
@@ -290,11 +258,7 @@ func (s *Server) handleIPLimitRuleUpdate(w http.ResponseWriter, r *http.Request)
 		IPs:      splitIPsText(req.IPsText),
 		Enabled:  req.Enabled,
 	}, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleIPLimitRuleDelete(w http.ResponseWriter, r *http.Request) {

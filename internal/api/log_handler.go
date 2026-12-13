@@ -41,12 +41,7 @@ func (s *Server) handleLogGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.logsSvc.Get(r.Context(), siteID, logType, lines)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // handleLogTruncate 清空日志
@@ -63,12 +58,7 @@ func (s *Server) handleLogTruncate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.logsSvc.Truncate(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleLogDownload(w http.ResponseWriter, r *http.Request) {
@@ -90,29 +80,17 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "site_id")
 	lines := parseLines(r, 200)
 	result, err := s.logsSvc.Search(r.Context(), siteID, queryLogType(r), r.URL.Query().Get("q"), r.URL.Query().Get("rotated"), lines)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRotatedLogList(w http.ResponseWriter, r *http.Request) {
 	result, err := s.logsSvc.RotatedList(r.Context(), chi.URLParam(r, "site_id"), queryLogType(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRotatedLogTail(w http.ResponseWriter, r *http.Request) {
 	result, err := s.logsSvc.RotatedTail(r.Context(), chi.URLParam(r, "site_id"), queryLogType(r), r.URL.Query().Get("name"), parseLines(r, 200))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRotatedLogDelete(w http.ResponseWriter, r *http.Request) {

@@ -22,11 +22,7 @@ func (s *Server) handleAccessPolicyGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := s.accessPolicySvc.Get(chi.URLParam(r, "site_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, p)
+	writeResult(w, r, p, err)
 }
 
 func (s *Server) handleAccessPolicyDiagnostics(w http.ResponseWriter, r *http.Request) {
@@ -34,11 +30,7 @@ func (s *Server) handleAccessPolicyDiagnostics(w http.ResponseWriter, r *http.Re
 		return
 	}
 	report, err := s.accessPolicySvc.DiagnoseSite(r.Context(), chi.URLParam(r, "site_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, report)
+	writeResult(w, r, report, err)
 }
 func (s *Server) handleAccessPolicySave(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAccessPolicy(w, r) {
@@ -50,11 +42,7 @@ func (s *Server) handleAccessPolicySave(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := s.accessPolicySvc.Save(r.Context(), chi.URLParam(r, "site_id"), p, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleAccessPolicyPreview(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAccessPolicy(w, r) {
@@ -80,11 +68,7 @@ func (s *Server) handleAccessPolicySync(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := s.accessPolicySvc.Sync(r.Context(), chi.URLParam(r, "site_id"), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) guardLegacyAccess(next http.HandlerFunc) http.HandlerFunc {

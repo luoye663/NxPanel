@@ -23,11 +23,7 @@ func (s *Server) handleMaintenanceGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.maintenanceSvc.Status(r.Context(), chi.URLParam(r, "site_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleMaintenanceUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.maintenanceAvailable(w, r) {
@@ -49,11 +45,7 @@ func (s *Server) handleMaintenanceDefaultsGet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	result, err := s.maintenanceSvc.Defaults(r.Context())
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleMaintenanceDefaultsUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.maintenanceAvailable(w, r) {

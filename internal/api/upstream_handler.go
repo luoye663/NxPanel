@@ -23,11 +23,7 @@ func (s *Server) handleUpstreamList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.upstreamSvc.List(r.Context())
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleUpstreamGet(w http.ResponseWriter, r *http.Request) {
@@ -35,11 +31,7 @@ func (s *Server) handleUpstreamGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.upstreamSvc.Get(r.Context(), chi.URLParam(r, "upstream_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleUpstreamStatus(w http.ResponseWriter, r *http.Request) {
@@ -47,11 +39,7 @@ func (s *Server) handleUpstreamStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.upstreamSvc.Status(r.Context())
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleUpstreamValidate(w http.ResponseWriter, r *http.Request) {
@@ -63,11 +51,7 @@ func (s *Server) handleUpstreamValidate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := s.upstreamSvc.Validate(r.Context(), &req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleUpstreamCreate(w http.ResponseWriter, r *http.Request) {
@@ -95,11 +79,7 @@ func (s *Server) handleUpstreamUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.upstreamSvc.Update(r.Context(), chi.URLParam(r, "upstream_id"), &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleUpstreamDelete(w http.ResponseWriter, r *http.Request) {
@@ -107,11 +87,7 @@ func (s *Server) handleUpstreamDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.upstreamSvc.Delete(r.Context(), chi.URLParam(r, "upstream_id"), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleUpstreamSync(w http.ResponseWriter, r *http.Request) {
@@ -123,9 +99,5 @@ func (s *Server) handleUpstreamSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.upstreamSvc.Sync(r.Context(), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }

@@ -12,11 +12,7 @@ import (
 
 func (s *Server) handleCertificateScan(w http.ResponseWriter, r *http.Request) {
 	result, err := s.sslSvc.ScanCertificate(r.Context(), chi.URLParam(r, "site_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleCertificateReplacePreview(w http.ResponseWriter, r *http.Request) {
@@ -25,11 +21,7 @@ func (s *Server) handleCertificateReplacePreview(w http.ResponseWriter, r *http.
 		return
 	}
 	result, err := s.sslSvc.PreviewReplacement(r.Context(), chi.URLParam(r, "site_id"), &req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleCertificateReplace(w http.ResponseWriter, r *http.Request) {
 	var req ssl.ReplacementRequest
@@ -59,11 +51,7 @@ func (s *Server) handleCertificateAdopt(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCertificateList(w http.ResponseWriter, r *http.Request) {
 	certs, err := s.sslSvc.ListStoreCertificates()
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, certs)
+	writeResult(w, r, certs, err)
 }
 
 func (s *Server) handleCertificateCreate(w http.ResponseWriter, r *http.Request) {

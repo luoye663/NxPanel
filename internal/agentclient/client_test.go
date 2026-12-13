@@ -365,3 +365,49 @@ func TestClient_ApplyTransactionWithCreateDir(t *testing.T) {
 		t.Errorf("文件内容不匹配: %q", string(data))
 	}
 }
+
+func BenchmarkFilesList(b *testing.B) {
+	entry := `{"name":"access.log","size":123456,"mod_time":"2026-01-01","is_dir":false,"mode":"0644","owner":"www","group":"www"}`
+	body := `{"ok":true,"data":{"entries":[` + strings.Repeat(entry+",", 999) + entry + `]}}`
+	client := &Client{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		got, err := client.FilesList(context.Background(), "/logs")
+		if err != nil || len(got.Entries) != 1000 {
+			b.Fatalf("FilesList: %v", err)
+		}
+	}
+}
+
+func TestRPCResponseCompatibility(t *testing.T) {
+	var body string
+	status := http.StatusOK
+	client := &Client{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	body = `{"ok":true,"data":{"entries":[{"size":9007199254740993}]}}`
+	got, err := client.FilesList(context.Background(), "/")
+	if err != nil || len(got.Entries) != 1 || got.Entries[0].Size != 9007199254740993 {
+		t.Fatalf("文件大小精度丢失: %+v, %v", got, err)
+	}
+	body = `{"ok":false,"error":"denied","data":"detail"}`
+	if _, err := client.FilesList(context.Background(), "/"); err == nil || err.Error() != "列出目录失败: denied" {
+		t.Fatalf("业务错误被覆盖: %v", err)
+	}
+	body = `{"ok":true,"data":"invalid"}`
+	if _, err := client.FilesList(context.Background(), "/"); err == nil || !strings.HasPrefix(err.Error(), "解析列表响应失败:") {
+		t.Fatalf("响应解析错误: %v", err)
+	}
+	body = `{"ok":true}`
+	if got, err := client.FilesList(context.Background(), "/"); err != nil || got == nil || got.Entries != nil {
+		t.Fatalf("缺少 data: %+v, %v", got, err)
+	}
+	body = `{"ok":false,"error":"conflict"}`
+	status = http.StatusConflict
+	if _, err := client.ApplyTransaction(context.Background(), &TransactionRequest{}); !IsTransactionRejected(err) {
+		t.Fatalf("未识别事务拒绝: %v", err)
+	}
+}

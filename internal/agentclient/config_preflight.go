@@ -11,7 +11,7 @@ import (
 type ConfigPreflightRequest = configpreflight.Request
 
 func (c *Client) DiagnoseAccessConfig(ctx context.Context, req *ConfigPreflightRequest) (configpreflight.Report, error) {
-	var resp AgentResponse
+	var resp rpcResponse
 	var report configpreflight.Report
 	if err := c.postJSON(ctx, "/internal/v1/nginx/access-preflight", req, &resp); err != nil {
 		return report, err
@@ -19,9 +19,9 @@ func (c *Client) DiagnoseAccessConfig(ctx context.Context, req *ConfigPreflightR
 	if !resp.OK {
 		return report, fmt.Errorf("配置诊断请求失败: %s", resp.Error)
 	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return report, err
+	data := resp.Data
+	if len(data) == 0 {
+		data = json.RawMessage("null")
 	}
 	var wire struct {
 		Warnings  *[]configpreflight.Warning `json:"warnings"`

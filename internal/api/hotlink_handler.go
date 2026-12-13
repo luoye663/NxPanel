@@ -17,11 +17,7 @@ func (s *Server) handleHotlinkRuleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.hotlinkSvc.List(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleHotlinkRuleCreate(w http.ResponseWriter, r *http.Request) {
@@ -54,11 +50,7 @@ func (s *Server) handleHotlinkRuleUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result, err := s.hotlinkSvc.Update(r.Context(), siteID, ruleID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleHotlinkRuleDelete(w http.ResponseWriter, r *http.Request) {

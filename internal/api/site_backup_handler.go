@@ -52,11 +52,7 @@ func (s *Server) handleSiteBackupRestore(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result, err := s.siteBackupSvc.StartRestore(chi.URLParam(r, "site_id"), chi.URLParam(r, "backup_id"), &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSiteBackupDelete(w http.ResponseWriter, r *http.Request) {
@@ -78,11 +74,7 @@ func (s *Server) handleSiteBackupTaskStream(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleSiteBackupScheduleGet(w http.ResponseWriter, r *http.Request) {
 	result, err := s.siteBackupSvc.GetSchedule(r.Context(), chi.URLParam(r, "site_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSiteBackupScheduleSave(w http.ResponseWriter, r *http.Request) {
@@ -91,9 +83,5 @@ func (s *Server) handleSiteBackupScheduleSave(w http.ResponseWriter, r *http.Req
 		return
 	}
 	result, err := s.siteBackupSvc.SaveSchedule(r.Context(), chi.URLParam(r, "site_id"), &req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
