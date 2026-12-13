@@ -100,6 +100,59 @@ function AccessLimitMode(props: SiteAccessLimitTabProps) {
   </Stack>
 }
 
+interface RuleActions<T> {
+  label: string
+  queryKey: readonly string[]
+  edit: (rule: T) => void
+  toggle: (rule: T) => Promise<unknown>
+  remove: (id: string) => Promise<unknown>
+  deleteTitle?: string
+  toggleLabel?: string
+}
+
+// 每种规则单独维护请求状态，操作完成后只刷新对应站点和规则的缓存。
+function useRuleActions<T extends { id: string; name: string; enabled: boolean }>(options: RuleActions<T>) {
+  const queryClient = useQueryClient()
+  const { label, queryKey, edit, toggle, remove, deleteTitle, toggleLabel = label } = options
+  const toggleMutation = useMutation({ mutationFn: toggle })
+  const deleteMutation = useMutation({ mutationFn: remove })
+
+  async function toggleRule(rule: T) {
+    try {
+      await toggleMutation.mutateAsync(rule)
+      notifySuccess({ message: rule.enabled ? '已禁用' : '已启用' })
+      await queryClient.invalidateQueries({ queryKey })
+    } catch (error) {
+      showErrorModal(error, (rule.enabled ? '禁用' : '启用') + toggleLabel + '失败')
+    }
+  }
+
+  function deleteRule(rule: T) {
+    confirmDanger({
+      title: deleteTitle ?? '删除规则',
+      message: `确认删除${label}「${rule.name}」？`,
+      confirmLabel: '确认删除',
+      errorTitle: `删除${label}失败`,
+      onConfirm: async () => {
+        await deleteMutation.mutateAsync(rule.id)
+        notifySuccess({ message: '规则已删除' })
+        await queryClient.invalidateQueries({ queryKey })
+      },
+    })
+  }
+
+  return (rule: T) => {
+    const action = rule.enabled ? '禁用' : '启用'
+    return (
+      <Group gap={4} wrap="nowrap">
+        <Tooltip label="编辑"><ActionIcon variant="subtle" onClick={() => edit(rule)}><IconEdit size={16} /></ActionIcon></Tooltip>
+        <Tooltip label={action}><ActionIcon variant="subtle" color={rule.enabled ? 'yellow' : 'green'} loading={toggleMutation.isPending} onClick={() => toggleRule(rule)} aria-label={action}>{rule.enabled ? <IconBan size={16} /> : <IconCheck size={16} />}</ActionIcon></Tooltip>
+        <Tooltip label="删除"><ActionIcon color="red" variant="subtle" loading={deleteMutation.isPending} onClick={() => deleteRule(rule)}><IconTrash size={16} /></ActionIcon></Tooltip>
+      </Group>
+    )
+  }
+}
+
 function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: SiteAccessLimitTabProps) {
   const queryClient = useQueryClient()
   const [activeTab, setActiveTab] = useState<AccessSubTab>(initialTab)
@@ -147,13 +200,26 @@ function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: 
       return editingHotlinkRule ? updateHotlinkRule(site.id, editingHotlinkRule.id, data) : createHotlinkRule(site.id, data)
     },
   })
-  const authToggleMutation = useMutation({ mutationFn: (rule: AuthRule) => updateAuthRule(site.id, rule.id, { enabled: !rule.enabled, account_ids: rule.account_ids || [] }) })
-  const denyToggleMutation = useMutation({ mutationFn: (rule: DenyRule) => updateDenyRule(site.id, rule.id, { enabled: !rule.enabled }) })
-  const hotlinkToggleMutation = useMutation({ mutationFn: (rule: HotlinkRule) => updateHotlinkRule(site.id, rule.id, { enabled: !rule.enabled }) })
-  const authDeleteMutation = useMutation({ mutationFn: (ruleId: string) => deleteAuthRule(site.id, ruleId) })
-  const denyDeleteMutation = useMutation({ mutationFn: (ruleId: string) => deleteDenyRule(site.id, ruleId) })
-  const ipLimitDeleteMutation = useMutation({ mutationFn: (ruleId: string) => deleteIPLimitRule(site.id, ruleId) })
-  const hotlinkDeleteMutation = useMutation({ mutationFn: (ruleId: string) => deleteHotlinkRule(site.id, ruleId) })
+  const authActions = useRuleActions<AuthRule>({
+    label: '加密访问规则', queryKey: authQueryKey, edit: openAuthDialog,
+    toggle: (rule) => updateAuthRule(site.id, rule.id, { enabled: !rule.enabled, account_ids: rule.account_ids || [] }),
+    remove: (id) => deleteAuthRule(site.id, id),
+  })
+  const denyActions = useRuleActions<DenyRule>({
+    label: '禁止访问规则', queryKey: denyQueryKey, edit: openDenyDialog,
+    toggle: (rule) => updateDenyRule(site.id, rule.id, { enabled: !rule.enabled }),
+    remove: (id) => deleteDenyRule(site.id, id),
+  })
+  const ipLimitActions = useRuleActions<IPLimitRule>({
+    label: ' IP 限制规则', toggleLabel: ' IP 限制', queryKey: ipLimitQueryKey, edit: openIPLimitDialog,
+    toggle: (rule) => updateIPLimitRule(site.id, rule.id, { enabled: !rule.enabled }),
+    remove: (id) => deleteIPLimitRule(site.id, id),
+  })
+  const hotlinkActions = useRuleActions<HotlinkRule>({
+    label: '防盗链规则', deleteTitle: '删除防盗链规则', queryKey: hotlinkQueryKey, edit: openHotlinkDialog,
+    toggle: (rule) => updateHotlinkRule(site.id, rule.id, { enabled: !rule.enabled }),
+    remove: (id) => deleteHotlinkRule(site.id, id),
+  })
   const authForm = useForm<AuthFormValues>({
     initialValues: defaultAuthForm,
     validate: {
@@ -288,102 +354,6 @@ function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: 
     }
   }
 
-  async function toggleAuth(rule: AuthRule) {
-    try {
-      await authToggleMutation.mutateAsync(rule)
-      notifySuccess({ message: rule.enabled ? '已禁用' : '已启用' })
-      await queryClient.invalidateQueries({ queryKey: authQueryKey })
-    } catch (error) {
-      showErrorModal(error, rule.enabled ? '禁用加密访问规则失败' : '启用加密访问规则失败')
-    }
-  }
-
-  async function toggleDeny(rule: DenyRule) {
-    try {
-      await denyToggleMutation.mutateAsync(rule)
-      notifySuccess({ message: rule.enabled ? '已禁用' : '已启用' })
-      await queryClient.invalidateQueries({ queryKey: denyQueryKey })
-    } catch (error) {
-      showErrorModal(error, rule.enabled ? '禁用禁止访问规则失败' : '启用禁止访问规则失败')
-    }
-  }
-
-  async function toggleIPLimit(rule: IPLimitRule) {
-    try {
-      await updateIPLimitRule(site.id, rule.id, { enabled: !rule.enabled })
-      notifySuccess({ message: rule.enabled ? '已禁用' : '已启用' })
-      await queryClient.invalidateQueries({ queryKey: ipLimitQueryKey })
-    } catch (error) {
-      showErrorModal(error, rule.enabled ? '禁用 IP 限制失败' : '启用 IP 限制失败')
-    }
-  }
-
-  async function toggleHotlink(rule: HotlinkRule) {
-    try {
-      await hotlinkToggleMutation.mutateAsync(rule)
-      notifySuccess({ message: rule.enabled ? '已禁用' : '已启用' })
-      await queryClient.invalidateQueries({ queryKey: hotlinkQueryKey })
-    } catch (error) {
-      showErrorModal(error, rule.enabled ? '禁用防盗链规则失败' : '启用防盗链规则失败')
-    }
-  }
-
-  function deleteAuth(rule: AuthRule) {
-    confirmDanger({
-      title: '删除规则',
-      message: `确认删除加密访问规则「${rule.name}」？`,
-      confirmLabel: '确认删除',
-      errorTitle: '删除加密访问规则失败',
-      onConfirm: async () => {
-        await authDeleteMutation.mutateAsync(rule.id)
-        notifySuccess({ message: '规则已删除' })
-        await queryClient.invalidateQueries({ queryKey: authQueryKey })
-      },
-    })
-  }
-
-  function deleteDeny(rule: DenyRule) {
-    confirmDanger({
-      title: '删除规则',
-      message: `确认删除禁止访问规则「${rule.name}」？`,
-      confirmLabel: '确认删除',
-      errorTitle: '删除禁止访问规则失败',
-      onConfirm: async () => {
-        await denyDeleteMutation.mutateAsync(rule.id)
-        notifySuccess({ message: '规则已删除' })
-        await queryClient.invalidateQueries({ queryKey: denyQueryKey })
-      },
-    })
-  }
-
-  function deleteIPLimit(rule: IPLimitRule) {
-    confirmDanger({
-      title: '删除规则',
-      message: `确认删除 IP 限制规则「${rule.name}」？`,
-      confirmLabel: '确认删除',
-      errorTitle: '删除 IP 限制规则失败',
-      onConfirm: async () => {
-        await ipLimitDeleteMutation.mutateAsync(rule.id)
-        notifySuccess({ message: '规则已删除' })
-        await queryClient.invalidateQueries({ queryKey: ipLimitQueryKey })
-      },
-    })
-  }
-
-  function deleteHotlink(rule: HotlinkRule) {
-    confirmDanger({
-      title: '删除防盗链规则',
-      message: `确认删除防盗链规则「${rule.name}」？`,
-      confirmLabel: '确认删除',
-      errorTitle: '删除防盗链规则失败',
-      onConfirm: async () => {
-        await hotlinkDeleteMutation.mutateAsync(rule.id)
-        notifySuccess({ message: '规则已删除' })
-        await queryClient.invalidateQueries({ queryKey: hotlinkQueryKey })
-      },
-    })
-  }
-
   return (
     <SectionCard>
       <Stack gap="md">
@@ -409,13 +379,7 @@ function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: 
                 data={authQuery.data || []}
                 loading={authQuery.isLoading || authQuery.isFetching}
                 emptyText="暂无加密访问规则"
-                renderRowActions={({ row }) => (
-                  <Group gap={4} wrap="nowrap">
-                    <Tooltip label="编辑"><ActionIcon variant="subtle" onClick={() => openAuthDialog(row.original)}><IconEdit size={16} /></ActionIcon></Tooltip>
-                    <Tooltip label={row.original.enabled ? '禁用' : '启用'}><ActionIcon variant="subtle" color={row.original.enabled ? 'yellow' : 'green'} loading={authToggleMutation.isPending} onClick={() => toggleAuth(row.original)} aria-label={row.original.enabled ? '禁用' : '启用'}>{row.original.enabled ? <IconBan size={16} /> : <IconCheck size={16} />}</ActionIcon></Tooltip>
-                    <Tooltip label="删除"><ActionIcon color="red" variant="subtle" loading={authDeleteMutation.isPending} onClick={() => deleteAuth(row.original)}><IconTrash size={16} /></ActionIcon></Tooltip>
-                  </Group>
-                )}
+                renderRowActions={({ row }) => authActions(row.original)}
               />
             </Stack>
           </Tabs.Panel>
@@ -431,13 +395,7 @@ function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: 
                 data={denyQuery.data || []}
                 loading={denyQuery.isLoading || denyQuery.isFetching}
                 emptyText="暂无禁止访问规则"
-                renderRowActions={({ row }) => (
-                  <Group gap={4} wrap="nowrap">
-                    <Tooltip label="编辑"><ActionIcon variant="subtle" onClick={() => openDenyDialog(row.original)}><IconEdit size={16} /></ActionIcon></Tooltip>
-                    <Tooltip label={row.original.enabled ? '禁用' : '启用'}><ActionIcon variant="subtle" color={row.original.enabled ? 'yellow' : 'green'} loading={denyToggleMutation.isPending} onClick={() => toggleDeny(row.original)} aria-label={row.original.enabled ? '禁用' : '启用'}>{row.original.enabled ? <IconBan size={16} /> : <IconCheck size={16} />}</ActionIcon></Tooltip>
-                    <Tooltip label="删除"><ActionIcon color="red" variant="subtle" loading={denyDeleteMutation.isPending} onClick={() => deleteDeny(row.original)}><IconTrash size={16} /></ActionIcon></Tooltip>
-                  </Group>
-                )}
+                renderRowActions={({ row }) => denyActions(row.original)}
               />
             </Stack>
           </Tabs.Panel>
@@ -459,13 +417,7 @@ function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: 
                 data={ipLimitQuery.data || []}
                 loading={ipLimitQuery.isLoading || ipLimitQuery.isFetching}
                 emptyText="暂无 IP 限制"
-                renderRowActions={({ row }) => (
-                  <Group gap={4} wrap="nowrap">
-                    <Tooltip label="编辑"><ActionIcon variant="subtle" onClick={() => openIPLimitDialog(row.original)}><IconEdit size={16} /></ActionIcon></Tooltip>
-                    <Tooltip label={row.original.enabled ? '禁用' : '启用'}><ActionIcon variant="subtle" color={row.original.enabled ? 'yellow' : 'green'} loading={ipLimitSaveMutation.isPending} onClick={() => toggleIPLimit(row.original)} aria-label={row.original.enabled ? '禁用' : '启用'}>{row.original.enabled ? <IconBan size={16} /> : <IconCheck size={16} />}</ActionIcon></Tooltip>
-                    <Tooltip label="删除"><ActionIcon color="red" variant="subtle" loading={ipLimitDeleteMutation.isPending} onClick={() => deleteIPLimit(row.original)}><IconTrash size={16} /></ActionIcon></Tooltip>
-                  </Group>
-                )}
+                renderRowActions={({ row }) => ipLimitActions(row.original)}
               />
             </Stack>
           </Tabs.Panel>
@@ -484,13 +436,7 @@ function LegacyAccessLimitTab({ site, initialTab = 'auth', singleTab = false }: 
                 loading={hotlinkQuery.isLoading || hotlinkQuery.isFetching}
                 emptyText="暂无防盗链规则"
                 toolbarActions={<Button leftSection={<IconPlus size={16} />} onClick={() => openHotlinkDialog()}>新增防盗链</Button>}
-                renderRowActions={({ row }) => (
-                  <Group gap={4} wrap="nowrap">
-                    <Tooltip label="编辑"><ActionIcon variant="subtle" onClick={() => openHotlinkDialog(row.original)}><IconEdit size={16} /></ActionIcon></Tooltip>
-                    <Tooltip label={row.original.enabled ? '禁用' : '启用'}><ActionIcon variant="subtle" color={row.original.enabled ? 'yellow' : 'green'} loading={hotlinkToggleMutation.isPending} onClick={() => toggleHotlink(row.original)} aria-label={row.original.enabled ? '禁用' : '启用'}>{row.original.enabled ? <IconBan size={16} /> : <IconCheck size={16} />}</ActionIcon></Tooltip>
-                    <Tooltip label="删除"><ActionIcon color="red" variant="subtle" loading={hotlinkDeleteMutation.isPending} onClick={() => deleteHotlink(row.original)}><IconTrash size={16} /></ActionIcon></Tooltip>
-                  </Group>
-                )}
+                renderRowActions={({ row }) => hotlinkActions(row.original)}
               />
             </Stack>
           </Tabs.Panel>
