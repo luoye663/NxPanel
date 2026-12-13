@@ -261,6 +261,16 @@ func NewIPWhitelistRuleRepo(db *sql.DB) *IPWhitelistRuleRepo {
 	return &IPWhitelistRuleRepo{db: db}
 }
 
+func scanIPRule(rows *sql.Rows) (*SiteIPWhitelistRule, error) {
+	rule := &SiteIPWhitelistRule{}
+	var enabledInt int
+	if err := rows.Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.RuleType, &rule.IPsJSON, &enabledInt, &rule.SortOrder, &rule.CreatedAt, &rule.UpdatedAt); err != nil {
+		return nil, err
+	}
+	rule.Enabled = enabledInt == 1
+	return rule, nil
+}
+
 func (r *IPWhitelistRuleRepo) ListBySiteID(siteID string) ([]*SiteIPWhitelistRule, error) {
 	rows, err := r.db.Query(
 		`SELECT id, site_id, name, rule_type, ips_json, enabled, sort_order, created_at, updated_at
@@ -274,12 +284,10 @@ func (r *IPWhitelistRuleRepo) ListBySiteID(siteID string) ([]*SiteIPWhitelistRul
 
 	var rules []*SiteIPWhitelistRule
 	for rows.Next() {
-		rule := &SiteIPWhitelistRule{}
-		var enabledInt int
-		if err := rows.Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.RuleType, &rule.IPsJSON, &enabledInt, &rule.SortOrder, &rule.CreatedAt, &rule.UpdatedAt); err != nil {
+		rule, err := scanIPRule(rows)
+		if err != nil {
 			return nil, err
 		}
-		rule.Enabled = enabledInt == 1
 		rules = append(rules, rule)
 	}
 	return rules, rows.Err()

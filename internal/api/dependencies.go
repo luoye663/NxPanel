@@ -197,7 +197,7 @@ func (s *Server) initAgentBackedServices(r repos) error {
 	s.maintenanceSvc = maintenance.NewService(repo.NewMaintenanceRepo(s.db), r.site, s.opRepo, s.agentClient, s.cfg.Nginx.PanelDir)
 	s.rewriteSvc = rewrite.NewService(r.site, r.rewrite, s.opRepo, s.agentClient, r.rewriteTemplate)
 	s.accessLimitSvc = accesslimit.NewService(r.site, r.authAccount, r.authRule, r.denyRule, r.ipWhitelistRule, r.proxy, s.opRepo, s.agentClient, s.agentClient, s.cfg.Nginx.PanelDir)
-	geoSvc, err := geoaccess.NewService(r.geoAccess, r.site, r.ipWhitelistRule, s.opRepo, s.agentClient, s.cfg.DataDir, s.cfg.Nginx.PanelDir)
+	geoSvc, err := geoaccess.NewService(r.geoAccess, r.site, s.opRepo, s.agentClient, s.cfg.DataDir, s.cfg.Nginx.PanelDir)
 	if err != nil {
 		return fmt.Errorf("初始化地域访问服务失败: %w", err)
 	}

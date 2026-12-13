@@ -92,6 +92,17 @@ func (r *GeoAccessRepo) ListPendingDisabledSiteIDs() ([]string, error) {
 	return result, rows.Err()
 }
 
+func scanGeoRule(rows *sql.Rows) (*SiteGeoRule, error) {
+	item := &SiteGeoRule{}
+	var enabled int
+	if err := rows.Scan(&item.ID, &item.SiteID, &item.Name, &item.CountriesJSON, &item.Action,
+		&enabled, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		return nil, err
+	}
+	item.Enabled = enabled == 1
+	return item, nil
+}
+
 func (r *GeoAccessRepo) ListRules(siteID string) ([]*SiteGeoRule, error) {
 	rows, err := r.db.Query(`SELECT id, site_id, name, countries_json, action, enabled, sort_order, created_at, updated_at
 		FROM site_geo_rules WHERE site_id=? ORDER BY sort_order, created_at, id`, siteID)
@@ -101,13 +112,10 @@ func (r *GeoAccessRepo) ListRules(siteID string) ([]*SiteGeoRule, error) {
 	defer rows.Close()
 	var result []*SiteGeoRule
 	for rows.Next() {
-		item := &SiteGeoRule{}
-		var enabled int
-		if err := rows.Scan(&item.ID, &item.SiteID, &item.Name, &item.CountriesJSON, &item.Action,
-			&enabled, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		item, err := scanGeoRule(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.Enabled = enabled == 1
 		result = append(result, item)
 	}
 	return result, rows.Err()
