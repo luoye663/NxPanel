@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/luoye663/nxpanel/internal/accesslimit"
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
@@ -235,12 +236,9 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 		return nil, "", err
 	}
 
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sites.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, "", err
 	}
 	target, err := svc.resolveTarget(ctx, req.UpstreamID, req.UpstreamScheme, req.UpstreamURL,
 		req.ProxySSLServerName, req.ProxySSLVerify, req.ProxySSLTrustedCertificate, req.ProxySSLVerifyDepth)
@@ -279,7 +277,6 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 		CacheType:                  req.CacheType,
 		CacheTime:                  req.CacheTime,
 		AuthEnabled:                req.AuthEnabled,
-		AuthHtpasswdPath:           proxyHtpasswdPath(svc.panelDir, ""),
 	}
 	proxy.AuthHtpasswdPath = proxyHtpasswdPath(svc.panelDir, proxy.ID)
 
@@ -300,7 +297,7 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 	}
 	extraFiles := map[string]string{}
 	if proxy.AuthEnabled {
-		extraFiles[proxy.AuthHtpasswdPath] = renderHtpasswd(accounts)
+		extraFiles[proxy.AuthHtpasswdPath] = accesslimit.AccountFileContent(accounts)
 	}
 	opID, err := svc.applyNginxConfig(ctx, site, allProxies, "proxy.create", requestID, extraFiles)
 	if err != nil {
@@ -331,12 +328,9 @@ func (svc *Service) Update(ctx context.Context, siteID, proxyID string, req *Upd
 		return nil, "", err
 	}
 
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sites.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, "", err
 	}
 
 	existing, err := svc.proxyRepo.GetByID(proxyID)
@@ -416,7 +410,7 @@ func (svc *Service) Update(ctx context.Context, siteID, proxyID string, req *Upd
 	}
 	extraFiles := map[string]string{}
 	if existing.AuthEnabled && !managedAuth {
-		extraFiles[existing.AuthHtpasswdPath] = renderHtpasswd(accounts)
+		extraFiles[existing.AuthHtpasswdPath] = accesslimit.AccountFileContent(accounts)
 	}
 	opID, err := svc.applyNginxConfig(ctx, site, allProxies, "proxy.update", requestID, extraFiles)
 	if err != nil {
@@ -450,12 +444,9 @@ func (svc *Service) Delete(ctx context.Context, siteID, proxyID string, requestI
 		return "", err
 	}
 
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sites.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return "", err
 	}
 
 	existing, err := svc.proxyRepo.GetByID(proxyID)
@@ -508,12 +499,9 @@ func (svc *Service) Sync(ctx context.Context, siteID, requestID string) (string,
 		return "", err
 	}
 
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sites.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return "", err
 	}
 	proxies, err := svc.proxyRepo.ListBySiteID(siteID)
 	if err != nil {
@@ -531,7 +519,7 @@ func (svc *Service) Sync(ctx context.Context, siteID, requestID string) (string,
 		if err != nil {
 			return "", desiredSyncError(app.ErrInternalError, "读取反代访问账户失败: "+err.Error(), "", "not_attempted")
 		}
-		extraFiles[proxy.AuthHtpasswdPath] = renderHtpasswd(accounts)
+		extraFiles[proxy.AuthHtpasswdPath] = accesslimit.AccountFileContent(accounts)
 	}
 	return svc.applyNginxConfig(ctx, site, proxies, "proxy.sync", requestID, extraFiles)
 }
@@ -1031,38 +1019,7 @@ func (svc *Service) validateAuthAccounts(siteID string, accountIDs []string, ena
 	if !enabled {
 		return nil, nil, nil
 	}
-	seen := make(map[string]struct{}, len(accountIDs))
-	ids := make([]string, 0, len(accountIDs))
-	for _, raw := range accountIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil, nil, app.NewAppError(app.ErrValidationFailed, "开启访问限制时请选择至少一个账户", nil)
-	}
-	accounts, err := svc.accountRepo.ListByIDs(ids)
-	if err != nil {
-		return nil, nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if len(accounts) != len(ids) {
-		return nil, nil, app.NewAppError(app.ErrValidationFailed, "包含不存在的账户", nil)
-	}
-	for _, account := range accounts {
-		if account.Scope != "global" && account.SiteID != siteID {
-			return nil, nil, app.NewAppError(app.ErrValidationFailed, "包含不可用于当前站点的账户", nil)
-		}
-		if !account.Enabled {
-			return nil, nil, app.NewAppError(app.ErrValidationFailed, "不能选择已禁用账户", nil)
-		}
-	}
-	return accounts, ids, nil
+	return accesslimit.SelectAccounts(svc.accountRepo, siteID, accountIDs, "开启访问限制时请选择至少一个账户")
 }
 
 func (svc *Service) accountsForProxy(proxyID string) ([]*repo.AuthAccount, error) {
@@ -1071,19 +1028,6 @@ func (svc *Service) accountsForProxy(proxyID string) ([]*repo.AuthAccount, error
 		return nil, err
 	}
 	return svc.accountRepo.ListByIDs(ids)
-}
-
-func renderHtpasswd(accounts []*repo.AuthAccount) string {
-	entries := make([]string, 0, len(accounts))
-	for _, account := range accounts {
-		if account.Enabled {
-			entries = append(entries, account.PasswordHash)
-		}
-	}
-	if len(entries) == 0 {
-		return ""
-	}
-	return strings.Join(entries, "\n") + "\n"
 }
 
 func proxyHtpasswdPath(panelDir, proxyID string) string {

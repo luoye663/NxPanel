@@ -613,3 +613,26 @@ func appErrorCode(err error) string {
 	}
 	return ""
 }
+
+func TestProxyAccountSelection(t *testing.T) {
+	svc, _, _, _, _ := setupProxyService(t, &proxyTestAgent{})
+	createProxyServiceSite(t, svc, "other")
+	for _, a := range []*repo.AuthAccount{
+		{ID: "global", Username: "global", Scope: "global", Enabled: true},
+		{ID: "foreign", Username: "foreign", Scope: "site", SiteID: "other", Enabled: true},
+		{ID: "disabled", Username: "disabled", Scope: "global"},
+	} {
+		if err := svc.accountRepo.Create(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"", "missing", "foreign", "disabled"} {
+		if _, _, err := svc.validateAuthAccounts("current", []string{id}, true); err == nil {
+			t.Fatalf("接受了无效账户 %q", id)
+		}
+	}
+	accounts, ids, err := svc.validateAuthAccounts("current", []string{" global ", "global", ""}, true)
+	if err != nil || len(accounts) != 1 || len(ids) != 1 || ids[0] != "global" {
+		t.Fatalf("账户去重失败: %v %v", ids, err)
+	}
+}
