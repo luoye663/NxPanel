@@ -47,6 +47,12 @@ func (r *SiteRepo) Create(s *Site) error {
 	return nil
 }
 
+func (r *SiteRepo) RootPath(ctx context.Context, id string) (string, error) {
+	var path string
+	err := r.db.QueryRowContext(ctx, "SELECT root_path FROM sites WHERE id = ?", id).Scan(&path)
+	return path, err
+}
+
 func (r *SiteRepo) GetByID(id string) (*Site, error) {
 	return r.GetByIDContext(context.Background(), id)
 }

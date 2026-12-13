@@ -388,6 +388,15 @@ func (svc *Service) List(page, pageSize int, keyword, status string) ([]*repo.Si
 	return svc.siteRepo.List(page, pageSize, keyword, status)
 }
 
+// RootPath 仅查询文件浏览的初始目录，避免额外加载代理和证书。沿用查询失败时返回空路径的约定。
+func (svc *Service) RootPath(ctx context.Context, siteID string) string {
+	path, err := svc.siteRepo.RootPath(ctx, siteID)
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
 func (svc *Service) Get(siteID string) (*repo.Site, *repo.SiteProxy, *repo.SiteSSL, error) {
 	site, err := svc.siteRepo.GetByID(siteID)
 	if err != nil {
