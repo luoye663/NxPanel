@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,4 +147,50 @@ func TestHandleNginxReload_OptionalBody(t *testing.T) {
 
 func applyRequestID(req *http.Request) context.Context {
 	return middleware.WithRequestID(req.Context(), "req_test_handler")
+}
+
+func TestAccessResourcesGuardAndAccountCRUD(t *testing.T) {
+	s := listFixture(t, 1)
+	setupTestAdmin(t, s)
+	csrf, cookie := parseLoginResponse(t, doLogin(s, "admin", "Test-password-123"))
+	request := func(method, path, body string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, apiTestPath(s, "/sites/0/"+path), strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: "openrest_session", Value: cookie})
+		req.Header.Set("X-CSRF-Token", csrf)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	request("POST", "ip-limit-rules", `{"ips":[]}`, 400)
+	request("PUT", "auth-rules/0", `{}{}`, 400)
+	if _, err := s.db.Exec(`INSERT INTO site_access_policies(site_id,version,desired_json) VALUES('0',1,'{}')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"auth-rules", "deny-rules", "ip-limit-rules", "hotlink-rules"} {
+		request("GET", resource, "", 200)
+		request("POST", resource, "{}", 409)
+		request("PUT", resource+"/0", "{}", 409)
+		request("DELETE", resource+"/0", "", 409)
+	}
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	body := request("POST", "auth-accounts", `{"username":"editor","password":"test-pass"}`, 201)
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Data.ID == "" || strings.Contains(body, "password") {
+		t.Fatal("创建响应缺少 ID 或含有密码字段")
+	}
+	path := "auth-accounts/" + created.Data.ID
+	request("PUT", path, `{"username":"renamed"}`, 200)
+	if !strings.Contains(request("GET", "auth-accounts", "", 200), "renamed") {
+		t.Fatal("账户未更新")
+	}
+	if !strings.Contains(request("DELETE", path, "", 200), `"deleted":true`) {
+		t.Fatal("缺少删除确认")
+	}
 }

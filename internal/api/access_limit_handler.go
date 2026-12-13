@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -11,268 +12,97 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 )
 
-func (s *Server) handleAuthAccountList(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-	result, err := s.accessLimitSvc.ListAuthAccounts(siteID)
-	writeResult(w, r, result, err)
+func (s *Server) registerAccessResources(r chi.Router) {
+	a, h := s.accessLimitSvc, s.hotlinkSvc
+	// 账户由两种模式共用，只有旧规则的写操作需要在站点租约内检查策略归属。
+	registerSiteResource(r, "auth-accounts", "account_id", nil, a.ListAuthAccounts, a.CreateAuthAccount, a.UpdateAuthAccount, a.DeleteAuthAccount)
+	registerSiteResource(r, "auth-rules", "rule_id", s.guardLegacyAccess, a.ListAuthRules, a.CreateAuthRule, a.UpdateAuthRule, a.DeleteAuthRule)
+	registerSiteResource(r, "deny-rules", "rule_id", s.guardLegacyAccess, a.ListDenyRules, a.CreateDenyRule, a.UpdateDenyRule, a.DeleteDenyRule)
+	registerSiteResource(r, "hotlink-rules", "rule_id", s.guardLegacyAccess, h.List, h.Create, h.Update, h.Delete)
+	registerSiteResource(r, "ip-limit-rules", "rule_id", s.guardLegacyAccess, a.ListIPLimitRules, s.createIPRule, s.updateIPRule, a.DeleteIPLimitRule)
 }
 
-func (s *Server) handleAuthAccountCreate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
+func registerSiteResource[C, U, T any](r chi.Router, resource, idParam string, guard func(http.HandlerFunc) http.HandlerFunc,
+	list func(string) ([]*T, error),
+	create func(context.Context, string, *C, string) (*T, error),
+	update func(context.Context, string, string, *U, string) (*T, error),
+	remove func(context.Context, string, string, string) error,
+) {
+	base := "/sites/{site_id}/" + resource
+	item := base + "/{" + idParam + "}"
+	if guard == nil {
+		guard = func(h http.HandlerFunc) http.HandlerFunc { return h }
 	}
-	var req accesslimit.CreateAuthAccountRequest
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-	result, err := s.accessLimitSvc.CreateAuthAccount(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteCreated(w, r, result)
+	r.Get(base, func(w http.ResponseWriter, r *http.Request) {
+		siteID := chi.URLParam(r, "site_id")
+		if siteID == "" {
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
+			return
+		}
+		result, err := list(siteID)
+		writeResult(w, r, result, err)
+	})
+	r.Post(base, guard(func(w http.ResponseWriter, r *http.Request) {
+		siteID := chi.URLParam(r, "site_id")
+		if siteID == "" {
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
+			return
+		}
+		var req C
+		if !DecodeJSON(w, r, &req) {
+			return
+		}
+		result, err := create(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
+		if err != nil {
+			writeAppError(w, r, err)
+			return
+		}
+		WriteCreated(w, r, result)
+	}))
+	r.Put(item, guard(func(w http.ResponseWriter, r *http.Request) {
+		siteID, id := chi.URLParam(r, "site_id"), chi.URLParam(r, idParam)
+		if siteID == "" || id == "" {
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
+			return
+		}
+		var req U
+		if !DecodeJSON(w, r, &req) {
+			return
+		}
+		result, err := update(r.Context(), siteID, id, &req, middleware.GetRequestID(r.Context()))
+		writeResult(w, r, result, err)
+	}))
+	r.Delete(item, guard(func(w http.ResponseWriter, r *http.Request) {
+		siteID, id := chi.URLParam(r, "site_id"), chi.URLParam(r, idParam)
+		if siteID == "" || id == "" {
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
+			return
+		}
+		err := remove(r.Context(), siteID, id, middleware.GetRequestID(r.Context()))
+		writeResult(w, r, map[string]bool{"deleted": true}, err)
+	}))
 }
 
-func (s *Server) handleAuthAccountUpdate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	accountID := chi.URLParam(r, "account_id")
-	if siteID == "" || accountID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-	var req accesslimit.UpdateAuthAccountRequest
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-	result, err := s.accessLimitSvc.UpdateAuthAccount(r.Context(), siteID, accountID, &req, middleware.GetRequestID(r.Context()))
-	writeResult(w, r, result, err)
+type ipRuleInput struct {
+	Name     string `json:"name"`
+	RuleType string `json:"rule_type"`
+	IPsText  string `json:"ips_text"`
+	Enabled  *bool  `json:"enabled"`
 }
 
-func (s *Server) handleAuthAccountDelete(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	accountID := chi.URLParam(r, "account_id")
-	if siteID == "" || accountID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
+func (in *ipRuleInput) request() *accesslimit.CreateIPLimitRuleRequest {
+	return &accesslimit.CreateIPLimitRuleRequest{
+		Name: strings.TrimSpace(in.Name), RuleType: strings.TrimSpace(in.RuleType),
+		IPs: splitIPsText(in.IPsText), Enabled: in.Enabled,
 	}
-	if err := s.accessLimitSvc.DeleteAuthAccount(r.Context(), siteID, accountID, middleware.GetRequestID(r.Context())); err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, map[string]any{"deleted": true})
 }
 
-func (s *Server) handleAuthRuleList(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-
-	result, err := s.accessLimitSvc.ListAuthRules(siteID)
-	writeResult(w, r, result, err)
+func (s *Server) createIPRule(ctx context.Context, siteID string, in *ipRuleInput, requestID string) (*accesslimit.IPLimitRuleResponse, error) {
+	return s.accessLimitSvc.CreateIPLimitRule(ctx, siteID, in.request(), requestID)
 }
 
-func (s *Server) handleAuthRuleCreate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-
-	var req accesslimit.CreateAuthRuleRequest
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-
-	result, err := s.accessLimitSvc.CreateAuthRule(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteCreated(w, r, result)
-}
-
-func (s *Server) handleAuthRuleUpdate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	ruleID := chi.URLParam(r, "rule_id")
-	if siteID == "" || ruleID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-
-	var req accesslimit.UpdateAuthRuleRequest
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-
-	result, err := s.accessLimitSvc.UpdateAuthRule(r.Context(), siteID, ruleID, &req, middleware.GetRequestID(r.Context()))
-	writeResult(w, r, result, err)
-}
-
-func (s *Server) handleAuthRuleDelete(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	ruleID := chi.URLParam(r, "rule_id")
-	if siteID == "" || ruleID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-
-	if err := s.accessLimitSvc.DeleteAuthRule(r.Context(), siteID, ruleID, middleware.GetRequestID(r.Context())); err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, map[string]any{"deleted": true})
-}
-
-func (s *Server) handleDenyRuleList(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-
-	result, err := s.accessLimitSvc.ListDenyRules(siteID)
-	writeResult(w, r, result, err)
-}
-
-func (s *Server) handleDenyRuleCreate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-
-	var req accesslimit.CreateDenyRuleRequest
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-
-	result, err := s.accessLimitSvc.CreateDenyRule(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteCreated(w, r, result)
-}
-
-func (s *Server) handleDenyRuleUpdate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	ruleID := chi.URLParam(r, "rule_id")
-	if siteID == "" || ruleID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-
-	var req accesslimit.UpdateDenyRuleRequest
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-
-	result, err := s.accessLimitSvc.UpdateDenyRule(r.Context(), siteID, ruleID, &req, middleware.GetRequestID(r.Context()))
-	writeResult(w, r, result, err)
-}
-
-func (s *Server) handleDenyRuleDelete(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	ruleID := chi.URLParam(r, "rule_id")
-	if siteID == "" || ruleID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-
-	if err := s.accessLimitSvc.DeleteDenyRule(r.Context(), siteID, ruleID, middleware.GetRequestID(r.Context())); err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, map[string]any{"deleted": true})
-}
-
-func (s *Server) handleIPLimitRuleList(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-	result, err := s.accessLimitSvc.ListIPLimitRules(siteID)
-	writeResult(w, r, result, err)
-}
-
-func (s *Server) handleIPLimitRuleCreate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	if siteID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "site_id 不能为空", nil)
-		return
-	}
-	var req struct {
-		Name     string `json:"name"`
-		RuleType string `json:"rule_type"`
-		IPsText  string `json:"ips_text"`
-		Enabled  *bool  `json:"enabled"`
-	}
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-	result, err := s.accessLimitSvc.CreateIPLimitRule(r.Context(), siteID, &accesslimit.CreateIPLimitRuleRequest{
-		Name:     strings.TrimSpace(req.Name),
-		RuleType: strings.TrimSpace(req.RuleType),
-		IPs:      splitIPsText(req.IPsText),
-		Enabled:  req.Enabled,
-	}, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteCreated(w, r, result)
-}
-
-func (s *Server) handleIPLimitRuleUpdate(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	ruleID := chi.URLParam(r, "rule_id")
-	if siteID == "" || ruleID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-	var req struct {
-		Name     string `json:"name"`
-		RuleType string `json:"rule_type"`
-		IPsText  string `json:"ips_text"`
-		Enabled  *bool  `json:"enabled"`
-	}
-	if !DecodeJSON(w, r, &req) {
-		return
-	}
-	result, err := s.accessLimitSvc.UpdateIPLimitRule(r.Context(), siteID, ruleID, &accesslimit.UpdateIPLimitRuleRequest{
-		Name:     strings.TrimSpace(req.Name),
-		RuleType: strings.TrimSpace(req.RuleType),
-		IPs:      splitIPsText(req.IPsText),
-		Enabled:  req.Enabled,
-	}, middleware.GetRequestID(r.Context()))
-	writeResult(w, r, result, err)
-}
-
-func (s *Server) handleIPLimitRuleDelete(w http.ResponseWriter, r *http.Request) {
-	siteID := chi.URLParam(r, "site_id")
-	ruleID := chi.URLParam(r, "rule_id")
-	if siteID == "" || ruleID == "" {
-		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "参数不能为空", nil)
-		return
-	}
-	if err := s.accessLimitSvc.DeleteIPLimitRule(r.Context(), siteID, ruleID, middleware.GetRequestID(r.Context())); err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, map[string]any{"deleted": true})
+func (s *Server) updateIPRule(ctx context.Context, siteID, id string, in *ipRuleInput, requestID string) (*accesslimit.IPLimitRuleResponse, error) {
+	return s.accessLimitSvc.UpdateIPLimitRule(ctx, siteID, id, (*accesslimit.UpdateIPLimitRuleRequest)(in.request()), requestID)
 }
 
 func splitIPsText(text string) []string {

@@ -128,13 +128,7 @@ type CreateAuthAccountRequest struct {
 	Enabled  *bool  `json:"enabled"`
 }
 
-type UpdateAuthAccountRequest struct {
-	Scope    string `json:"scope"`
-	SiteID   string `json:"site_id"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Enabled  *bool  `json:"enabled"`
-}
+type UpdateAuthAccountRequest CreateAuthAccountRequest
 
 type CreateAuthRuleRequest struct {
 	Name       string   `json:"name"`
@@ -143,12 +137,7 @@ type CreateAuthRuleRequest struct {
 	Enabled    *bool    `json:"enabled"`
 }
 
-type UpdateAuthRuleRequest struct {
-	Name       string   `json:"name"`
-	Path       string   `json:"path"`
-	AccountIDs []string `json:"account_ids"`
-	Enabled    *bool    `json:"enabled"`
-}
+type UpdateAuthRuleRequest CreateAuthRuleRequest
 
 type DenyRuleResponse struct {
 	ID               string `json:"id"`
@@ -181,12 +170,7 @@ type CreateDenyRuleRequest struct {
 	Enabled          *bool  `json:"enabled"`
 }
 
-type UpdateDenyRuleRequest struct {
-	Name             string `json:"name"`
-	ExtensionPattern string `json:"extension_pattern"`
-	PathPattern      string `json:"path_pattern"`
-	Enabled          *bool  `json:"enabled"`
-}
+type UpdateDenyRuleRequest CreateDenyRuleRequest
 
 type CreateIPLimitRuleRequest struct {
 	Name     string   `json:"name"`
@@ -195,12 +179,7 @@ type CreateIPLimitRuleRequest struct {
 	Enabled  *bool    `json:"enabled"`
 }
 
-type UpdateIPLimitRuleRequest struct {
-	Name     string   `json:"name"`
-	RuleType string   `json:"rule_type"`
-	IPs      []string `json:"ips"`
-	Enabled  *bool    `json:"enabled"`
-}
+type UpdateIPLimitRuleRequest CreateIPLimitRuleRequest
 
 func authAccountToResponse(a *repo.AuthAccount) *AuthAccountResponse {
 	return &AuthAccountResponse{
