@@ -4,6 +4,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -162,5 +163,69 @@ func TestLogReadersBoundOversizedLines(t *testing.T) {
 	matched, _, truncated, _, err := searchLogFileWithLineLimit(path, "x", 10, 8192, true, 128)
 	if err != nil || !truncated || len(matched) != 1 || len(matched[0]) > 160 {
 		t.Fatalf("search oversized line was not bounded: lines=%d truncated=%v err=%v", len(matched), truncated, err)
+	}
+}
+
+func BenchmarkLogWindow(b *testing.B) {
+	for _, size := range []int{8 << 10, 4 << 20, 8 << 20} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			path := filepath.Join(b.TempDir(), "tail.log")
+			line := strings.Repeat("x", 120) + " target\n"
+			if err := os.WriteFile(path, []byte(strings.Repeat(line, size/len(line))), 0600); err != nil {
+				b.Fatal(err)
+			}
+			b.Run("tail", func(b *testing.B) {
+				for b.Loop() {
+					lines, _, err := tailFile(path, 50, 4<<20)
+					if err != nil || len(lines) != 50 {
+						b.Fatal(err)
+					}
+				}
+			})
+			for _, keyword := range []string{"target", "absent"} {
+				b.Run(keyword, func(b *testing.B) {
+					for b.Loop() {
+						_, n, _, _, err := searchLogFileWithLineLimit(path, keyword, 50, 8<<20, false, defaultLogLineBytes)
+						if err != nil || (keyword == "target" && n != 50) || (keyword == "absent" && n != 0) {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestLogWindowBoundaries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access")
+	long := "prefix" + strings.Repeat("x", 3*logBlockSize) + "invisible"
+	body := "ignore\nfirst\n\n" + long + "\nlast"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, truncated, err := tailFileWithLineLimit(path, 3, int64(len(body)-7), 6)
+	if err != nil || !truncated || strings.Join(got, "|") != "first|prefix ... [truncated]|last" {
+		t.Fatalf("tail: %v %v %v", got, truncated, err)
+	}
+	for _, q := range []string{"PREFIX", "invisible", ""} {
+		lines, n, cut, _, err := searchLogFileWithLineLimit(path, q, 5, int64(len(body)+1), false, 6)
+		if err != nil || !cut || (q == "PREFIX" && (n != 1 || lines[0] != "prefix ... [truncated]")) || (q == "invisible" && n != 0) || (q == "" && n != 4) {
+			t.Fatalf("%q: %v %v %v", q, lines, cut, err)
+		}
+	}
+}
+
+func TestLogSearchCaseAndOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "case.log")
+	if err := os.WriteFile(path, []byte("ÄBC\näbc\nÄbc\nabC\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, cut, _, err := searchLogFileWithLineLimit(path, "äbc", 2, 1024, false, 256)
+	if err != nil || !cut || strings.Join(lines, "|") != "ÄBC|äbc" {
+		t.Fatalf("%q %v %v", lines, cut, err)
+	}
+	lines, _, cut, _, err = searchLogFileWithLineLimit(path, "äbc", 2, 1024, true, 256)
+	if err != nil || cut || strings.Join(lines, "|") != "äbc" {
+		t.Fatalf("%q %v %v", lines, cut, err)
 	}
 }
