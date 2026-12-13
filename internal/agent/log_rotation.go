@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/luoye663/nxpanel/internal/agentproto"
 )
 
 type rotatedFileInfo struct {
@@ -189,11 +191,7 @@ func rotatedBaseName(name string) (string, bool) {
 	return "", false
 }
 
-type NginxLogRotateRunRequest struct {
-	MinSize  string `json:"min_size"`
-	MaxCount int    `json:"max_count"`
-	MaxAge   string `json:"max_age"`
-}
+type NginxLogRotateRunRequest = agentproto.NginxLogRotateRunRequest
 
 func (s *Server) handleNginxLogRotateRun(w http.ResponseWriter, r *http.Request) {
 	var req NginxLogRotateRunRequest

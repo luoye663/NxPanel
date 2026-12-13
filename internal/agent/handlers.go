@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/nginxpatch"
 )
@@ -23,11 +24,7 @@ import (
 
 // AgentResponse agent 的统一响应格式
 // 与 API 的统一响应格式不同，agent 使用更简单的格式
-type AgentResponse struct {
-	OK    bool   `json:"ok"`
-	Data  any    `json:"data,omitempty"`
-	Error string `json:"error,omitempty"`
-}
+type AgentResponse = agentproto.AgentResponse
 
 // TransactionRequest 文件事务请求体
 type TransactionRequest struct {

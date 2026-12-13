@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/upload"
 )
@@ -31,29 +32,15 @@ type FilesListRequest struct {
 	Path string `json:"path"`
 }
 
-type FileEntry struct {
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
-	IsDir   bool   `json:"is_dir"`
-	Mode    string `json:"mode"`
-	Owner   string `json:"owner"`
-	Group   string `json:"group"`
-}
+type FileEntry = agentproto.FileEntry
 
-type FilesListResponse struct {
-	Entries []FileEntry `json:"entries"`
-}
+type FilesListResponse = agentproto.FilesListResponse
 
 type FilesReadRequest struct {
 	Path string `json:"path"`
 }
 
-type FilesReadResponse struct {
-	ContentBase64 string `json:"content_base64"`
-	Size          int64  `json:"size"`
-	Encoding      string `json:"encoding"`
-}
+type FilesReadResponse = agentproto.FilesReadResponse
 
 type FilesWriteRequest struct {
 	Path          string `json:"path"`
@@ -78,34 +65,15 @@ type FilesUploadRequest struct {
 	ContentBase64 string `json:"content_base64"`
 }
 
-type FilesChmodRequest struct {
-	Path      string `json:"path"`
-	Mode      string `json:"mode"`
-	Recursive bool   `json:"recursive"`
-}
+type FilesChmodRequest = agentproto.FilesChmodRequest
 
-type FilesChownRequest struct {
-	Path      string `json:"path"`
-	Owner     string `json:"owner"`
-	Group     string `json:"group"`
-	Recursive bool   `json:"recursive"`
-}
+type FilesChownRequest = agentproto.FilesChownRequest
 
-type FilesCompressRequest struct {
-	Paths      []string `json:"paths"`
-	OutputPath string   `json:"output_path"`
-	Format     string   `json:"format"`
-}
+type FilesCompressRequest = agentproto.FilesCompressRequest
 
-type FilesExtractRequest struct {
-	ArchivePath string `json:"archive_path"`
-	DestDir     string `json:"dest_dir"`
-}
+type FilesExtractRequest = agentproto.FilesExtractRequest
 
-type FilesCopyRequest struct {
-	Paths   []string `json:"paths"`
-	DestDir string   `json:"dest_dir"`
-}
+type FilesCopyRequest = agentproto.FilesCopyRequest
 
 func decodeFileRequest(w http.ResponseWriter, r *http.Request, req any) bool {
 	if err := json.NewDecoder(r.Body).Decode(req); err != nil {

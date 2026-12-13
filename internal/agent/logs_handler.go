@@ -22,14 +22,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/luoye663/nxpanel/internal/agentproto"
 )
 
 // logTailRequest 日志 tail 请求
-type logTailRequest struct {
-	Path     string `json:"path"`
-	MaxLines int    `json:"max_lines"`
-	MaxBytes int64  `json:"max_bytes"`
-}
+type logTailRequest = agentproto.LogTailRequest
 
 // logTailResponse 日志 tail 响应
 type logTailResponse struct {
@@ -38,48 +36,19 @@ type logTailResponse struct {
 }
 
 // logTruncateRequest 日志 truncate 请求
-type logTruncateRequest struct {
-	Path string `json:"path"`
-}
+type logTruncateRequest = agentproto.LogTruncateRequest
 
-type logSearchRequest struct {
-	Path          string `json:"path"`
-	Keyword       string `json:"keyword"`
-	MaxBytes      int64  `json:"max_bytes"`
-	MaxLines      int    `json:"max_lines"`
-	CaseSensitive bool   `json:"case_sensitive"`
-}
+type logSearchRequest = agentproto.LogSearchRequest
 
-type logSearchResponse struct {
-	Lines     []string `json:"lines"`
-	Matched   int      `json:"matched"`
-	Truncated bool     `json:"truncated"`
-	MaxBytes  int64    `json:"max_bytes"`
-}
+type logSearchResponse = agentproto.LogSearchResponse
 
-type rotatedLogListRequest struct {
-	BasePath string `json:"base_path"`
-}
+type rotatedLogListRequest = agentproto.RotatedLogListRequest
 
-type rotatedLogTailRequest struct {
-	BasePath string `json:"base_path"`
-	Name     string `json:"name"`
-	MaxLines int    `json:"max_lines"`
-	MaxBytes int64  `json:"max_bytes"`
-}
+type rotatedLogTailRequest = agentproto.RotatedLogTailRequest
 
-type rotatedLogRemoveRequest struct {
-	BasePath string `json:"base_path"`
-	Name     string `json:"name"`
-}
+type rotatedLogRemoveRequest = agentproto.RotatedLogRemoveRequest
 
-type rotatedLogItem struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Size       int64  `json:"size"`
-	ModTime    string `json:"mod_time"`
-	Compressed bool   `json:"compressed"`
-}
+type rotatedLogItem = agentproto.RotatedLogItem
 
 // handleLogTail 读取日志文件尾部
 //
