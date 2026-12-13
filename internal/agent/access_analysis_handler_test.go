@@ -3,8 +3,10 @@ package agent
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -133,5 +135,42 @@ func TestRequestedAggregationLimitsControlEntryCollection(t *testing.T) {
 	bounded := requestedAggregationLimits(oversizedReq, configured)
 	if bounded.Entries != configured.Entries || oversizedReq.MaxEntries != configured.Entries {
 		t.Fatalf("bounded limits=%+v request=%+v", bounded, oversizedReq)
+	}
+}
+
+func BenchmarkAccessLogScan(b *testing.B) {
+	const line = "127.0.0.1 - - [26/Jul/2026:03:00:00 +0000] \"GET / HTTP/1.1\" 200 12 \"-\" \"test\"\n"
+	parser, err := accessanalysis.NewParser("combined", "", false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{10000, 100000, 500000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			path := filepath.Join(b.TempDir(), "access.log")
+			if err := os.WriteFile(path, []byte(strings.Repeat(line, n)), 0600); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				agg := accessanalysis.NewAggregatorWithLimits(time.Unix(0, 0), time.Unix(2000000000, 0), accessanalysis.AggregationLimits{})
+				budget := &accessScanBudget{bytesRemaining: 64 << 20, linesRemaining: 500000}
+				_, scanned, skipped, _, errs := scanAccessLogFile(b.Context(), path, parser, agg, accessanalysis.Cursor{}, budget, 32<<10)
+				if scanned != int64(n) || skipped != 0 {
+					b.Fatalf("scanned=%d skipped=%d errors=%v", scanned, skipped, errs)
+				}
+			}
+		})
+	}
+}
+
+func TestReadBoundedLineAcrossBlocks(t *testing.T) {
+	reader := bufio.NewReaderSize(strings.NewReader(strings.Repeat("a", 31)+"\n"+strings.Repeat("b", 33)), 16)
+	line, n, large, err := readBoundedLine(reader, 32)
+	if err != nil || large || n != 32 || string(line) != strings.Repeat("a", 31)+"\n" {
+		t.Fatalf("边界行: %q %d %v %v", line, n, large, err)
+	}
+	line, n, large, err = readBoundedLine(reader, 32)
+	if err != io.EOF || !large || n != 33 || string(line) != strings.Repeat("b", 32) {
+		t.Fatalf("无换行结尾: %q %d %v %v", line, n, large, err)
 	}
 }
