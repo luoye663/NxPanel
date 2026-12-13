@@ -120,3 +120,35 @@ func (r *CertificateRepo) ForgetExternal(ctx context.Context, id string) error {
 	}
 	return tx.Commit()
 }
+
+// SitesForList 按单证书查询的五种关联条件批量匹配。独立等值连接便于 SQLite 使用索引，
+// UNION 按证书和站点去重，同一站点同时命中路径、指纹和证书 ID 时只显示一次。
+func (r *CertificateRepo) SitesForList(certs []*Certificate) (map[string][]CertificateSite, error) {
+	// 单条查询无需构建批量连接的临时索引。
+	if len(certs) == 1 {
+		id := certs[0].ID
+		sites, err := r.AssociatedSites(id)
+		return map[string][]CertificateSite{id: sites}, err
+	}
+	rows, err := r.db.Query(`WITH links(cert_id,site_id) AS (
+ SELECT certificate_id,site_id FROM certificate_sites
+ UNION SELECT cert_store_id,site_id FROM site_ssl WHERE cert_store_id IS NOT NULL
+ UNION SELECT c.id,s.site_id FROM certificates c JOIN site_ssl s ON s.cert_path=c.cert_path
+ UNION SELECT c.id,s.site_id FROM certificates c JOIN site_ssl s ON s.key_path=c.key_path
+ UNION SELECT c.id,s.site_id FROM certificates c JOIN site_ssl s ON s.cert_sha256=c.cert_sha256 WHERE c.cert_sha256<>''
+ ) SELECT l.cert_id,s.id,s.primary_domain FROM links l JOIN sites s ON s.id=l.site_id ORDER BY s.primary_domain`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string][]CertificateSite)
+	for rows.Next() {
+		var id string
+		var site CertificateSite
+		if err := rows.Scan(&id, &site.SiteID, &site.PrimaryDomain); err != nil {
+			return nil, err
+		}
+		result[id] = append(result[id], site)
+	}
+	return result, rows.Err()
+}

@@ -151,3 +151,34 @@ func nullIfEmpty(value string) any {
 	}
 	return value
 }
+
+// 列表只读取展示字段，密码摘要仅在生成认证文件等需要凭据的流程中读取。
+func (r *AuthAccountRepo) ByProxyForSite(siteID string) (map[string][]*AuthAccount, error) {
+	return r.groupByOwner(siteID, "site_proxy p JOIN site_proxy_auth_accounts x ON x.proxy_id=p.id")
+}
+
+func (r *AuthAccountRepo) ByRuleForSite(siteID string) (map[string][]*AuthAccount, error) {
+	return r.groupByOwner(siteID, "site_auth_rules p JOIN site_auth_rule_accounts x ON x.rule_id=p.id")
+}
+
+func (r *AuthAccountRepo) groupByOwner(siteID, relation string) (map[string][]*AuthAccount, error) {
+	// relation 仅来自上面两个固定连接表达式，站点参数始终绑定。
+	rows, err := r.db.Query(`SELECT p.id,a.id,a.scope,COALESCE(a.site_id,''),a.username,a.enabled,a.created_at,a.updated_at
+ FROM `+relation+` JOIN auth_accounts a ON a.id=x.account_id WHERE p.site_id=? ORDER BY a.username`, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	groups := make(map[string][]*AuthAccount)
+	for rows.Next() {
+		var owner string
+		var enabled int
+		a := new(AuthAccount)
+		if err := rows.Scan(&owner, &a.ID, &a.Scope, &a.SiteID, &a.Username, &enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		a.Enabled = enabled == 1
+		groups[owner] = append(groups[owner], a)
+	}
+	return groups, rows.Err()
+}

@@ -408,12 +408,15 @@ func (svc *Service) ListAuthRules(siteID string) ([]*AuthRuleResponse, error) {
 	}
 
 	result := make([]*AuthRuleResponse, 0, len(rules))
+	if len(rules) == 0 {
+		return result, nil
+	}
+	groups, err := svc.accountRepo.ByRuleForSite(siteID)
+	if err != nil {
+		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
+	}
 	for _, r := range rules {
-		accounts, err := svc.accountsForAuthRule(r.ID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		result = append(result, authRuleToResponse(r, accounts))
+		result = append(result, authRuleToResponse(r, groups[r.ID]))
 	}
 	return result, nil
 }

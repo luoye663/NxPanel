@@ -684,10 +684,17 @@ func (svc *Service) ListStoreCertificates() ([]*CertificateResponse, error) {
 	}
 
 	result := make([]*CertificateResponse, 0, len(certs))
+	if len(certs) == 0 {
+		return result, nil
+	}
+	groups, err := svc.certRepo.SitesForList(certs)
+	if err != nil {
+		return nil, app.NewAppError(app.ErrInternalError, "读取证书关联失败", nil)
+	}
 	for _, c := range certs {
-		associated, err := svc.certRepo.AssociatedSites(c.ID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, "读取证书关联失败", nil)
+		associated := groups[c.ID]
+		if associated == nil {
+			associated = []repo.CertificateSite{}
 		}
 		var domains []string
 		if c.DomainsJSON != "" {

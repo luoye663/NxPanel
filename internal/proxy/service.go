@@ -191,13 +191,16 @@ func (svc *Service) List(siteID string) ([]*ProxyResponse, error) {
 		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
 
-	var responses []*ProxyResponse
+	if len(proxies) == 0 {
+		return nil, nil
+	}
+	groups, err := svc.accountRepo.ByProxyForSite(siteID)
+	if err != nil {
+		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
+	}
+	responses := make([]*ProxyResponse, 0, len(proxies))
 	for _, p := range proxies {
-		resp, err := svc.toProxyResponse(p)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		responses = append(responses, resp)
+		responses = append(responses, proxyResponse(p, groups[p.ID]))
 	}
 	return responses, nil
 }
@@ -989,6 +992,10 @@ func (svc *Service) toProxyResponse(p *repo.SiteProxy) (*ProxyResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	return proxyResponse(p, accounts), nil
+}
+
+func proxyResponse(p *repo.SiteProxy, accounts []*repo.AuthAccount) *ProxyResponse {
 	accountIDs := make([]string, 0, len(accounts))
 	accountResponses := make([]*AuthAccountResponse, 0, len(accounts))
 	for _, account := range accounts {
@@ -1024,7 +1031,7 @@ func (svc *Service) toProxyResponse(p *repo.SiteProxy) (*ProxyResponse, error) {
 		AuthEnabled:                p.AuthEnabled,
 		AuthAccountIDs:             accountIDs,
 		AuthAccounts:               accountResponses,
-	}, nil
+	}
 }
 
 func (svc *Service) validateAuthAccounts(siteID string, accountIDs []string, enabled bool) ([]*repo.AuthAccount, []string, error) {
