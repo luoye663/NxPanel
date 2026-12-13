@@ -17,7 +17,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -29,6 +28,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/sites"
 )
 
 // SSLAgentClient 定义 SSL 服务所需的 agent RPC 能力
@@ -143,12 +143,8 @@ type DisableSSLRequest struct {
 
 // Get 获取站点的 SSL 状态
 func (svc *Service) Get(siteID string) (*SSLResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	ssl, err := svc.sslRepo.GetBySiteID(siteID)
@@ -188,136 +184,35 @@ func (svc *Service) Get(siteID string) (*SSLResponse, error) {
 }
 
 // ManualPEM 上传 PEM 证书并启用 SSL
-//
-// 流程：
-//  1. 基本校验（非空、大小限制 512KB）
-//  2. 调用 agent 的 SSL inspect RPC 解析证书
-//  3. 更新 DB
-//  4. 重新渲染 Nginx 配置
-//  5. 通过 agent 写入文件（cert 0644, key 0600）
 func (svc *Service) ManualPEM(ctx context.Context, siteID string, req *ManualPEMRequest, requestID string) (*SSLResponse, string, error) {
 	svc.certificateMu.Lock()
 	defer svc.certificateMu.Unlock()
-	// 1. 基本校验
-	if req.CertificatePEM == "" {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书内容不能为空", nil)
+	if err := validatePEM(req.CertificatePEM, req.PrivateKeyPEM, "证书 PEM 格式不正确，第一个 block 应为 CERTIFICATE"); err != nil {
+		return nil, "", err
 	}
-	if req.PrivateKeyPEM == "" {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "私钥内容不能为空", nil)
-	}
-	// 大小限制 512KB
-	if len(req.CertificatePEM) > 512*1024 {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书内容超过 512KB 限制", nil)
-	}
-	if len(req.PrivateKeyPEM) > 512*1024 {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "私钥内容超过 512KB 限制", nil)
-	}
-
-	// 检查 PEM 格式
-	if FirstPEMBlockType([]byte(req.CertificatePEM)) != "CERTIFICATE" {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书 PEM 格式不正确，第一个 block 应为 CERTIFICATE", nil)
-	}
-	keyType := FirstPEMBlockType([]byte(req.PrivateKeyPEM))
-	if keyType == "" || !strings.HasSuffix(keyType, "PRIVATE KEY") {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "私钥 PEM 格式不正确", nil)
-	}
-
-	// 2. 检查站点
-	site, err := svc.siteRepo.GetByID(siteID)
+	// 检查站点
+	site, err := svc.sslSite(siteID)
 	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
-	}
-	if site.MaintenanceEnabled || site.MaintenancePending {
-		return nil, "", app.NewAppError(app.ErrConflict, "维护保护中，请使用证书夹预览局部替换；其他 SSL 配置需先恢复访问", nil)
+		return nil, "", err
 	}
 
-	// 3. 调用 agent 的 SSL inspect RPC 解析证书
+	// 调用 agent 的 SSL inspect RPC 解析证书
 	inspectResp, err := svc.agent.SSLInspect(ctx, req.CertificatePEM, req.PrivateKeyPEM)
 	if err != nil {
 		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书校验失败: "+err.Error(), nil)
 	}
 
-	// 4. 生成托管路径
+	// 生成托管路径
 	panelDir := svc.cfg.Nginx.PanelDir
 	certPath := filepath.Join(panelDir, "ssl", siteID, "fullchain.pem")
 	keyPath := filepath.Join(panelDir, "ssl", siteID, "privkey.pem")
 
-	previousSSL, _ := svc.sslRepo.GetBySiteID(siteID)
-
-	dnsNamesJSON, _ := json.Marshal(inspectResp.DNSNames)
-	sslRow := &repo.SiteSSL{
-		SiteID:       siteID,
-		Enabled:      true,
-		Mode:         "manual_pem",
-		CertPath:     certPath,
-		KeyPath:      keyPath,
-		CertSHA256:   inspectResp.CertSHA256,
-		KeySHA256:    inspectResp.KeySHA256,
-		Issuer:       inspectResp.Issuer,
-		Subject:      inspectResp.Subject,
-		NotBefore:    &inspectResp.NotBefore,
-		NotAfter:     &inspectResp.NotAfter,
-		DNSNamesJSON: string(dnsNamesJSON),
-		ForceHTTPS:   req.ForceHTTPS,
-		HSTSEnabled:  req.HSTSEnabled,
-	}
-	if err := svc.sslRepo.Upsert(sslRow); err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, "保存 SSL 配置失败: "+err.Error(), nil)
-	}
-
-	configContent, err := svc.renderConfig(ctx, site, sslRow)
+	row := inspectedSSL(siteID, "manual_pem", certPath, keyPath, inspectResp, req.ForceHTTPS, req.HSTSEnabled)
+	row.KeySHA256 = inspectResp.KeySHA256
+	opID, err := svc.applySSL(ctx, site, row, requestID, sslFiles{writes: pemWrites(certPath, keyPath, req.CertificatePEM, req.PrivateKeyPEM)})
 	if err != nil {
 		return nil, "", err
 	}
-
-	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.update_ssl", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("启用 SSL (manual_pem) 站点 %s", site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-
-	// 注意：私钥不写入日志
-	changes := []FileChange{
-		{
-			Type:          "write",
-			Path:          certPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.CertificatePEM)),
-			Perm:          0644,
-		},
-		{
-			Type:          "write",
-			Path:          keyPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.PrivateKeyPEM)),
-			Perm:          0600, // 私钥文件权限 0600
-		},
-		{
-			Type:          "write",
-			Path:          site.ConfigPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(configContent)),
-			Perm:          0644,
-		},
-	}
-
-	agentErr := svc.agent.ApplyTransaction(ctx, &TransactionRequest{
-		OperationID: opID,
-		Changes:     changes,
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		svc.rollbackSSL(siteID, previousSSL)
-		return nil, "", app.NewAppError(app.ErrAgentUnavailable, "文件事务失败: "+agentErr.Error(), nil)
-	}
-
-	_ = svc.siteRepo.Update(site)
-	_ = svc.opRepo.UpdateStatus(opID, "success")
-
 	slog.Info("SSL manual_pem 启用成功", "site_id", siteID, "operation_id", opID)
 
 	svc.syncToStore(inspectResp, certPath, keyPath, site.PrimaryDomain)
@@ -355,15 +250,9 @@ func (svc *Service) ExistingFiles(ctx context.Context, siteID string, req *Exist
 	}
 
 	// 检查站点
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := svc.sslSite(siteID)
 	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
-	}
-	if site.MaintenanceEnabled || site.MaintenancePending {
-		return nil, "", app.NewAppError(app.ErrConflict, "维护保护中，请使用证书夹预览局部替换；其他 SSL 配置需先恢复访问", nil)
+		return nil, "", err
 	}
 
 	// 调用 agent 检查文件存在并解析证书
@@ -372,63 +261,11 @@ func (svc *Service) ExistingFiles(ctx context.Context, siteID string, req *Exist
 		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书文件检查失败: "+err.Error(), nil)
 	}
 
-	previousSSL, _ := svc.sslRepo.GetBySiteID(siteID)
-
-	dnsNamesJSON, _ := json.Marshal(inspectResp.DNSNames)
-	sslRow := &repo.SiteSSL{
-		SiteID:       siteID,
-		Enabled:      true,
-		Mode:         "existing_files",
-		CertPath:     req.CertPath,
-		KeyPath:      req.KeyPath,
-		CertSHA256:   inspectResp.CertSHA256,
-		Issuer:       inspectResp.Issuer,
-		Subject:      inspectResp.Subject,
-		NotBefore:    &inspectResp.NotBefore,
-		NotAfter:     &inspectResp.NotAfter,
-		DNSNamesJSON: string(dnsNamesJSON),
-		ForceHTTPS:   req.ForceHTTPS,
-		HSTSEnabled:  req.HSTSEnabled,
-	}
-	if err := svc.sslRepo.Upsert(sslRow); err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, "保存 SSL 配置失败: "+err.Error(), nil)
-	}
-
-	configContent, err := svc.renderConfig(ctx, site, sslRow)
+	row := inspectedSSL(siteID, "existing_files", req.CertPath, req.KeyPath, inspectResp, req.ForceHTTPS, req.HSTSEnabled)
+	opID, err := svc.applySSL(ctx, site, row, requestID, sslFiles{})
 	if err != nil {
 		return nil, "", err
 	}
-
-	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.update_ssl", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("启用 SSL (existing_files) 站点 %s", site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-
-	agentErr := svc.agent.ApplyTransaction(ctx, &TransactionRequest{
-		OperationID: opID,
-		Changes: []FileChange{
-			{
-				Type:          "write",
-				Path:          site.ConfigPath,
-				ContentBase64: base64.StdEncoding.EncodeToString([]byte(configContent)),
-				Perm:          0644,
-			},
-		},
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		svc.rollbackSSL(siteID, previousSSL)
-		return nil, "", app.NewAppError(app.ErrAgentUnavailable, agentErr.Error(), nil)
-	}
-
-	_ = svc.siteRepo.Update(site)
-	_ = svc.opRepo.UpdateStatus(opID, "success")
-
 	svc.syncToStore(inspectResp, req.CertPath, req.KeyPath, site.PrimaryDomain)
 
 	return &SSLResponse{
@@ -444,85 +281,22 @@ func (svc *Service) ExistingFiles(ctx context.Context, siteID string, req *Exist
 func (svc *Service) Disable(ctx context.Context, siteID string, req *DisableSSLRequest, requestID string) (*SSLResponse, string, error) {
 	svc.certificateMu.Lock()
 	defer svc.certificateMu.Unlock()
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
-	}
-	if site.MaintenanceEnabled || site.MaintenancePending {
-		return nil, "", app.NewAppError(app.ErrConflict, "维护保护中，请使用证书夹预览局部替换；其他 SSL 配置需先恢复访问", nil)
-	}
-
-	previousSSL, _ := svc.sslRepo.GetBySiteID(siteID)
-
-	disabledRow := &repo.SiteSSL{
-		SiteID:      siteID,
-		Enabled:     false,
-		Mode:        "disabled",
-		ForceHTTPS:  true,
-		HSTSEnabled: false,
-	}
-	if err := svc.sslRepo.Upsert(disabledRow); err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, "更新 SSL 配置失败: "+err.Error(), nil)
-	}
-
-	configContent, err := svc.renderConfig(ctx, site, disabledRow)
+	site, err := svc.sslSite(siteID)
 	if err != nil {
 		return nil, "", err
 	}
 
-	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.update_ssl", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("禁用 SSL 站点 %s", site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-
-	changes := []FileChange{
-		{
-			Type:          "write",
-			Path:          site.ConfigPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(configContent)),
-			Perm:          0644,
-		},
+	row := &repo.SiteSSL{SiteID: siteID, Mode: "disabled", ForceHTTPS: true}
+	opID, err := svc.applySSL(ctx, site, row, requestID, sslFiles{deleteManaged: req.DeleteManagedSSLFiles})
+	if err != nil {
+		return nil, "", err
 	}
-
-	if req.DeleteManagedSSLFiles && previousSSL != nil && previousSSL.Mode == "manual_pem" {
-		inStore, _ := svc.certRepo.GetBySHA256(previousSSL.CertSHA256)
-		if inStore == nil {
-			changes = append(changes,
-				FileChange{Type: "remove", Path: previousSSL.CertPath},
-				FileChange{Type: "remove", Path: previousSSL.KeyPath},
-			)
-		}
-	}
-
-	agentErr := svc.agent.ApplyTransaction(ctx, &TransactionRequest{
-		OperationID: opID,
-		Changes:     changes,
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		svc.rollbackSSL(siteID, previousSSL)
-		return nil, "", app.NewAppError(app.ErrAgentUnavailable, agentErr.Error(), nil)
-	}
-
-	_ = svc.siteRepo.Update(site)
-	_ = svc.opRepo.UpdateStatus(opID, "success")
-
 	return &SSLResponse{
 		Enabled: false,
 		Mode:    "disabled",
 	}, opID, nil
 }
 
-// syncToStore 将已使用的证书记录同步到证书夹
-// 如果相同 SHA256 的证书已存在于证书夹，则跳过
 func (svc *Service) rollbackSSL(siteID string, previous *repo.SiteSSL) {
 	if previous != nil {
 		if err := svc.sslRepo.Upsert(previous); err != nil {
@@ -535,6 +309,8 @@ func (svc *Service) rollbackSSL(siteID string, previous *repo.SiteSSL) {
 	}
 }
 
+// syncToStore 将已使用的证书记录同步到证书夹
+// 如果相同 SHA256 的证书已存在于证书夹，则跳过
 func (svc *Service) syncToStore(inspectResp *SSLInspectResult, certPath, keyPath, primaryDomain string) {
 	existing, _ := svc.certRepo.GetBySHA256(inspectResp.CertSHA256)
 	if existing != nil {
@@ -566,23 +342,8 @@ func (svc *Service) syncToStore(inspectResp *SSLInspectResult, certPath, keyPath
 	}
 }
 
-// renderConfig 通过 marker 增量补丁更新站点 Nginx 配置中的 SSL 相关部分
-// 仅修改 LISTEN、SSL、FORCE-HTTPS 三个 marker 块，保留其他所有内容
-func (svc *Service) renderConfig(ctx context.Context, site *repo.Site, sslRow *repo.SiteSSL) (string, error) {
-	currentContent, err := svc.agent.ReadFile(ctx, site.ConfigPath)
-	if err != nil {
-		return "", app.NewAppError(app.ErrAgentUnavailable, "读取配置文件失败: "+err.Error(), nil)
-	}
-
-	requiredMarkers := []string{
-		nginx.MarkerNameListen,
-	}
-	markerStatus := nginx.ValidateRequiredMarkers(currentContent, requiredMarkers)
-	if !markerStatus.Valid {
-		return "", app.NewAppError(app.ErrValidationFailed,
-			fmt.Sprintf("配置文件缺少必要标识块: missing=%v duplicated=%v", markerStatus.Missing, markerStatus.Duplicated), nil)
-	}
-
+// 只对读取的同一份配置打补丁，保留用户内容和其他功能的块。
+func patchSSL(currentContent []byte, site *repo.Site, sslRow *repo.SiteSSL) ([]byte, error) {
 	var bindings []repo.Binding
 	if site.BindingsJSON != "" {
 		json.Unmarshal([]byte(site.BindingsJSON), &bindings)
@@ -622,7 +383,7 @@ func (svc *Service) renderConfig(ctx context.Context, site *repo.Site, sslRow *r
 		{Name: nginx.MarkerNameListen, Body: []byte(listenBlock)},
 	})
 	if err != nil {
-		return "", app.NewAppError(app.ErrInternalError, "标识块替换失败: "+err.Error(), nil)
+		return nil, app.NewAppError(app.ErrInternalError, "标识块替换失败: "+err.Error(), nil)
 	}
 
 	patched, err = nginx.ApplyOptionalMarkerPatches(patched, []nginx.BlockPatch{
@@ -630,10 +391,10 @@ func (svc *Service) renderConfig(ctx context.Context, site *repo.Site, sslRow *r
 		{Name: nginx.MarkerNameForceHTTPS, Body: []byte(forceHTTPSBlock)},
 	})
 	if err != nil {
-		return "", app.NewAppError(app.ErrInternalError, "标识块替换失败: "+err.Error(), nil)
+		return nil, app.NewAppError(app.ErrInternalError, "标识块替换失败: "+err.Error(), nil)
 	}
 
-	return string(patched), nil
+	return patched, nil
 }
 
 // detectDefaultServer 从当前配置的 LISTEN marker 块中检测是否包含 default_server
@@ -726,27 +487,9 @@ func (svc *Service) UploadToStore(ctx context.Context, req *UploadToStoreRequest
 	if req.Name == "" {
 		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书名称不能为空", nil)
 	}
-	if req.CertificatePEM == "" {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书内容不能为空", nil)
+	if err := validatePEM(req.CertificatePEM, req.PrivateKeyPEM, "证书 PEM 格式不正确"); err != nil {
+		return nil, "", err
 	}
-	if req.PrivateKeyPEM == "" {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "私钥内容不能为空", nil)
-	}
-	if len(req.CertificatePEM) > 512*1024 {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书内容超过 512KB 限制", nil)
-	}
-	if len(req.PrivateKeyPEM) > 512*1024 {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "私钥内容超过 512KB 限制", nil)
-	}
-
-	if FirstPEMBlockType([]byte(req.CertificatePEM)) != "CERTIFICATE" {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书 PEM 格式不正确", nil)
-	}
-	keyType := FirstPEMBlockType([]byte(req.PrivateKeyPEM))
-	if keyType == "" || !strings.HasSuffix(keyType, "PRIVATE KEY") {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "私钥 PEM 格式不正确", nil)
-	}
-
 	inspectResp, err := svc.agent.SSLInspect(ctx, req.CertificatePEM, req.PrivateKeyPEM)
 	if err != nil {
 		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书校验失败: "+err.Error(), nil)
@@ -788,21 +531,7 @@ func (svc *Service) UploadToStore(ctx context.Context, req *UploadToStoreRequest
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 
-	changes := []FileChange{
-		{
-			Type:          "write",
-			Path:          certPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.CertificatePEM)),
-			Perm:          0644,
-		},
-		{
-			Type:          "write",
-			Path:          keyPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.PrivateKeyPEM)),
-			Perm:          0600,
-		},
-	}
-
+	changes := pemWrites(certPath, keyPath, req.CertificatePEM, req.PrivateKeyPEM)
 	agentErr := svc.agent.ApplyTransaction(ctx, &TransactionRequest{
 		OperationID: opID,
 		Changes:     changes,
@@ -818,13 +547,10 @@ func (svc *Service) UploadToStore(ctx context.Context, req *UploadToStoreRequest
 	_ = svc.opRepo.UpdateStatus(opID, "success")
 	slog.Info("证书已上传到证书夹", "cert_id", certID, "name", req.Name)
 
-	var domains []string
-	json.Unmarshal([]byte(string(dnsNamesJSON)), &domains)
-
 	return &CertificateResponse{
 		ID:         certID,
 		Name:       req.Name,
-		Domains:    domains,
+		Domains:    inspectResp.DNSNames,
 		Issuer:     inspectResp.Issuer,
 		Subject:    inspectResp.Subject,
 		NotBefore:  inspectResp.NotBefore,
@@ -931,15 +657,9 @@ func (svc *Service) DeployFromStore(ctx context.Context, certID string, req *Dep
 		return nil, "", app.NewAppError(app.ErrValidationFailed, "外部接管证书目前只读；不能通过 marker 部署修改导入配置", nil)
 	}
 
-	site, err := svc.siteRepo.GetByID(req.SiteID)
+	site, err := svc.sslSite(req.SiteID)
 	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, "", app.NewAppError(app.ErrNotFound, "站点不存在", nil)
-	}
-	if site.MaintenanceEnabled || site.MaintenancePending {
-		return nil, "", app.NewAppError(app.ErrConflict, "维护保护中，请使用证书夹预览局部替换；其他 SSL 配置需先恢复访问", nil)
+		return nil, "", err
 	}
 
 	inspectResp, err := svc.agent.SSLInspectFiles(ctx, cert.CertPath, cert.KeyPath)
@@ -947,78 +667,12 @@ func (svc *Service) DeployFromStore(ctx context.Context, certID string, req *Dep
 		return nil, "", app.NewAppError(app.ErrValidationFailed, "证书文件检查失败: "+err.Error(), nil)
 	}
 
-	// Validate the configuration before persisting SSL state. Imported sites do
-	// not need marker migration merely to scan or associate a certificate.
-	current, err := svc.agent.ReadFile(ctx, site.ConfigPath)
+	row := inspectedSSL(req.SiteID, "from_store", cert.CertPath, cert.KeyPath, inspectResp, req.ForceHTTPS, req.HSTSEnabled)
+	row.CertStoreID = &certID
+	opID, err := svc.applySSL(ctx, site, row, requestID, sslFiles{storeName: cert.Name})
 	if err != nil {
-		return nil, "", app.NewAppError(app.ErrAgentUnavailable, "读取站点配置失败", nil)
-	}
-	if status := nginx.ValidateRequiredMarkers(current, []string{nginx.MarkerNameListen}); !status.Valid {
-		return nil, "", app.NewAppError(app.ErrValidationFailed, "该配置不可通过 marker 部署，请使用安全局部替换", nil)
-	}
-	previousSSL, err := svc.sslRepo.GetBySiteID(req.SiteID)
-	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, "读取 SSL 状态失败", nil)
-	}
-
-	dnsNamesJSON, _ := json.Marshal(inspectResp.DNSNames)
-	sslRow := &repo.SiteSSL{
-		SiteID:       req.SiteID,
-		Enabled:      true,
-		Mode:         "from_store",
-		CertPath:     cert.CertPath,
-		KeyPath:      cert.KeyPath,
-		CertSHA256:   inspectResp.CertSHA256,
-		Issuer:       inspectResp.Issuer,
-		Subject:      inspectResp.Subject,
-		NotBefore:    &inspectResp.NotBefore,
-		NotAfter:     &inspectResp.NotAfter,
-		DNSNamesJSON: string(dnsNamesJSON),
-		ForceHTTPS:   req.ForceHTTPS,
-		HSTSEnabled:  req.HSTSEnabled,
-		CertStoreID:  &certID,
-	}
-	if err := svc.sslRepo.Upsert(sslRow); err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, "保存 SSL 配置失败: "+err.Error(), nil)
-	}
-
-	configContent, err := svc.renderConfig(ctx, site, sslRow)
-	if err != nil {
-		svc.rollbackSSL(req.SiteID, previousSSL)
 		return nil, "", err
 	}
-
-	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.deploy_cert", TargetType: "site", TargetID: req.SiteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("从证书夹部署 SSL 到站点 %s (证书: %s)", site.PrimaryDomain, cert.Name),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-
-	agentErr := svc.agent.ApplyTransaction(ctx, &TransactionRequest{
-		OperationID: opID,
-		Changes: []FileChange{
-			{
-				Type:          "write",
-				Path:          site.ConfigPath,
-				ExpectedHash:  nginx.HashContent(current),
-				ContentBase64: base64.StdEncoding.EncodeToString([]byte(configContent)),
-				Perm:          0644,
-			},
-		},
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		svc.rollbackSSL(req.SiteID, previousSSL)
-		return nil, "", app.NewAppError(app.ErrAgentUnavailable, "文件事务失败: "+agentErr.Error(), nil)
-	}
-
-	_ = svc.siteRepo.Update(site)
-	_ = svc.opRepo.UpdateStatus(opID, "success")
-
 	slog.Info("从证书夹部署 SSL 成功", "site_id", req.SiteID, "cert_id", certID, "operation_id", opID)
 
 	return &SSLResponse{
