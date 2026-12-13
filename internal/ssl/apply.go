@@ -11,7 +11,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
-	"github.com/luoye663/nxpanel/internal/sites"
+	"github.com/luoye663/nxpanel/internal/sitequery"
 )
 
 func validatePEM(cert, key, certError string) error {
@@ -60,7 +60,7 @@ func inspectedSSL(siteID, mode, certPath, keyPath string, info *SSLInspectResult
 }
 
 func (svc *Service) sslSite(siteID string) (*repo.Site, error) {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}

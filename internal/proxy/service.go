@@ -23,7 +23,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
 	"github.com/luoye663/nxpanel/internal/security"
-	"github.com/luoye663/nxpanel/internal/sites"
+	"github.com/luoye663/nxpanel/internal/sitequery"
 )
 
 // Service 反向代理业务服务
@@ -180,7 +180,7 @@ type AuthAccountResponse struct {
 
 // List 列出站点的所有反向代理配置
 func (svc *Service) List(siteID string) ([]*ProxyResponse, error) {
-	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 		return nil, err
 	}
 
@@ -205,7 +205,7 @@ func (svc *Service) List(siteID string) ([]*ProxyResponse, error) {
 
 // Get 获取单个反向代理配置
 func (svc *Service) Get(siteID, proxyID string) (*ProxyResponse, error) {
-	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 		return nil, err
 	}
 
@@ -236,7 +236,7 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 		return nil, "", err
 	}
 
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -328,7 +328,7 @@ func (svc *Service) Update(ctx context.Context, siteID, proxyID string, req *Upd
 		return nil, "", err
 	}
 
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -444,7 +444,7 @@ func (svc *Service) Delete(ctx context.Context, siteID, proxyID string, requestI
 		return "", err
 	}
 
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return "", err
 	}
@@ -499,7 +499,7 @@ func (svc *Service) Sync(ctx context.Context, siteID, requestID string) (string,
 		return "", err
 	}
 
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return "", err
 	}

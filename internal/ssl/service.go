@@ -28,7 +28,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
-	"github.com/luoye663/nxpanel/internal/sites"
+	"github.com/luoye663/nxpanel/internal/sitequery"
 )
 
 // SSLAgentClient 定义 SSL 服务所需的 agent RPC 能力
@@ -143,7 +143,7 @@ type DisableSSLRequest struct {
 
 // Get 获取站点的 SSL 状态
 func (svc *Service) Get(siteID string) (*SSLResponse, error) {
-	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 		return nil, err
 	}
 

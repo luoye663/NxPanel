@@ -17,7 +17,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
-	"github.com/luoye663/nxpanel/internal/sites"
+	"github.com/luoye663/nxpanel/internal/sitequery"
 )
 
 type siteGetter interface {
@@ -268,7 +268,7 @@ func ipLimitRuleToResponse(r *repo.SiteIPWhitelistRule) *IPLimitRuleResponse {
 
 func (svc *Service) ListAuthAccounts(siteID string) ([]*AuthAccountResponse, error) {
 	if siteID != "" {
-		if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 			return nil, err
 		}
 	}
@@ -393,7 +393,7 @@ func (svc *Service) DeleteAuthAccount(ctx context.Context, siteID, accountID str
 }
 
 func (svc *Service) ListAuthRules(siteID string) ([]*AuthRuleResponse, error) {
-	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 		return nil, err
 	}
 
@@ -424,7 +424,7 @@ func (svc *Service) CreateAuthRule(ctx context.Context, siteID string, req *Crea
 		return nil, app.NewAppError(app.ErrValidationFailed, err.Error(), nil)
 	}
 
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +471,7 @@ func (svc *Service) CreateAuthRule(ctx context.Context, siteID string, req *Crea
 }
 
 func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, req *UpdateAuthRuleRequest, requestID string) (*AuthRuleResponse, error) {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +549,7 @@ func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, r
 }
 
 func (svc *Service) DeleteAuthRule(ctx context.Context, siteID, ruleID string, requestID string) error {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return err
 	}
@@ -596,7 +596,7 @@ func (svc *Service) DeleteAuthRule(ctx context.Context, siteID, ruleID string, r
 }
 
 func (svc *Service) ListDenyRules(siteID string) ([]*DenyRuleResponse, error) {
-	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 		return nil, err
 	}
 
@@ -613,7 +613,7 @@ func (svc *Service) ListDenyRules(siteID string) ([]*DenyRuleResponse, error) {
 }
 
 func (svc *Service) ListIPLimitRules(siteID string) ([]*IPLimitRuleResponse, error) {
-	if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 		return nil, err
 	}
 	if svc.ipWhitelistRuleRepo == nil {
@@ -662,7 +662,7 @@ func (svc *Service) CreateDenyRule(ctx context.Context, siteID string, req *Crea
 		}
 	}
 
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -701,7 +701,7 @@ func (svc *Service) CreateDenyRule(ctx context.Context, siteID string, req *Crea
 }
 
 func (svc *Service) UpdateDenyRule(ctx context.Context, siteID, ruleID string, req *UpdateDenyRuleRequest, requestID string) (*DenyRuleResponse, error) {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -748,7 +748,7 @@ func (svc *Service) UpdateDenyRule(ctx context.Context, siteID, ruleID string, r
 }
 
 func (svc *Service) DeleteDenyRule(ctx context.Context, siteID, ruleID string, requestID string) error {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return err
 	}
@@ -784,7 +784,7 @@ func (svc *Service) CreateIPLimitRule(ctx context.Context, siteID string, req *C
 	if err != nil {
 		return nil, app.NewAppError(app.ErrValidationFailed, err.Error(), nil)
 	}
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -814,7 +814,7 @@ func (svc *Service) CreateIPLimitRule(ctx context.Context, siteID string, req *C
 }
 
 func (svc *Service) UpdateIPLimitRule(ctx context.Context, siteID, ruleID string, req *UpdateIPLimitRuleRequest, requestID string) (*IPLimitRuleResponse, error) {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -858,7 +858,7 @@ func (svc *Service) UpdateIPLimitRule(ctx context.Context, siteID, ruleID string
 }
 
 func (svc *Service) DeleteIPLimitRule(ctx context.Context, siteID, ruleID string, requestID string) error {
-	site, err := sites.Require(svc.siteRepo, siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
 		return err
 	}
@@ -1149,7 +1149,7 @@ func (svc *Service) buildAccountFromRequest(currentSiteID, excludeID, scope, sit
 		}
 	}
 	if scope == "site" {
-		if err := sites.RequireExists(svc.siteRepo, siteID); err != nil {
+		if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
 			return nil, err
 		}
 	}

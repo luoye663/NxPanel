@@ -1,4 +1,4 @@
-package sites
+package sitequery
 
 import (
 	"github.com/luoye663/nxpanel/internal/app"
