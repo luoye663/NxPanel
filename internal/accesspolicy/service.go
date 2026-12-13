@@ -129,7 +129,7 @@ func (s *Service) CheckGeoIP2Removal() error {
 		return fmt.Errorf("无法核验统一访问策略，未卸载")
 	}
 	for _, item := range items {
-		applied, err := s.store.GetApplied(item.SiteID)
+		applied, err := item.applied()
 		if err != nil {
 			return fmt.Errorf("无法核验已应用访问策略，未卸载")
 		}
@@ -140,24 +140,37 @@ func (s *Service) CheckGeoIP2Removal() error {
 	return nil
 }
 
-func (s *Service) renderContext(site *repo.Site, p Policy) (RenderContext, []string, error) {
-	if err := s.validateAccountReferences(site.ID, p); err != nil {
-		return RenderContext{}, nil, err
+type policyInputs struct {
+	RenderContext
+	proxies  []string
+	accounts []*repo.AuthAccount
+}
+
+func newPolicyInputs(accounts []*repo.AuthAccount) policyInputs {
+	return policyInputs{RenderContext: RenderContext{AuthFiles: map[string]string{}}, accounts: accounts}
+}
+
+func (s *Service) renderContext(site *repo.Site, p Policy) (policyInputs, error) {
+	accounts, err := s.resolveAccounts(site.ID, p)
+	if err != nil {
+		return policyInputs{}, err
 	}
-	renderCtx := RenderContext{AuthFiles: map[string]string{}}
+	byID := make(map[string]*repo.AuthAccount, len(accounts))
+	for _, a := range accounts {
+		byID[a.ID] = a
+	}
+	renderCtx := newPolicyInputs(accounts)
 	renderCtx.ServerNames = append(repo.ParseJSONStringSlice(site.DomainsJSON), site.PrimaryDomain)
 	installed := false
-	var proxies []string
 	if s.geo != nil {
-		var err error
-		installed, proxies, err = s.geo.AccessPolicyData()
+		installed, renderCtx.proxies, err = s.geo.AccessPolicyData()
 		if err != nil {
-			return renderCtx, nil, err
+			return policyInputs{}, err
 		}
 	}
 	if needsCountry(p) {
 		if !installed {
-			return renderCtx, nil, app.ErrValidationFailedMsg("请先安装 GeoLite2 Country 数据库再启用地域条件", nil)
+			return policyInputs{}, app.ErrValidationFailedMsg("请先安装 GeoLite2 Country 数据库再启用地域条件", nil)
 		}
 		renderCtx.LookupCountry = s.geo.LookupCountry
 	}
@@ -165,35 +178,29 @@ func (s *Service) renderContext(site *repo.Site, p Policy) (RenderContext, []str
 		if !rule.Enabled || rule.SourceDisabled || rule.Action.Type != "auth" {
 			continue
 		}
-		body, err := s.authBody(site.ID, rule.Action.AccountIDs)
+		body, err := authBody(byID, rule.Action.AccountIDs)
 		if err != nil {
-			return renderCtx, nil, fmt.Errorf("规则 %s: %w", rule.Name, err)
+			return policyInputs{}, fmt.Errorf("规则 %s: %w", rule.Name, err)
 		}
 		renderCtx.AuthFiles[rule.ID] = body
 	}
 	if p.DefaultAction.Type == "auth" {
-		body, err := s.authBody(site.ID, p.DefaultAction.AccountIDs)
+		body, err := authBody(byID, p.DefaultAction.AccountIDs)
 		if err != nil {
-			return renderCtx, nil, err
+			return policyInputs{}, err
 		}
 		renderCtx.AuthFiles["default"] = body
 	}
-	return renderCtx, proxies, nil
+	return renderCtx, nil
 }
 
-func (s *Service) authBody(siteID string, ids []string) (string, error) {
-	accounts, err := s.accounts.ListByIDs(ids)
-	if err != nil {
-		return "", err
-	}
-	if len(accounts) != len(ids) {
-		return "", app.ErrValidationFailedMsg("引用的访问账户不存在", nil)
-	}
-	var entries []string
+func authBody(byID map[string]*repo.AuthAccount, ids []string) (string, error) {
+	entries := make([]string, 0, len(ids))
 	seen := map[string]bool{}
-	for _, account := range accounts {
-		if account.Scope != "global" && account.SiteID != siteID {
-			return "", app.ErrValidationFailedMsg("访问账户不属于当前站点", nil)
+	for _, id := range ids {
+		account := byID[id]
+		if account == nil {
+			return "", app.ErrValidationFailedMsg("引用的访问账户不存在", nil)
 		}
 		if !account.Enabled {
 			continue
@@ -222,14 +229,14 @@ func (s *Service) Preview(siteID string, p Policy, request PreviewRequest) (*Pre
 	if err := s.resolveSources(siteID, &p); err != nil {
 		return nil, err
 	}
-	ctx, _, err := s.renderContext(site, p)
+	ctx, err := s.renderContext(site, p)
 	if err != nil {
 		return nil, err
 	}
 	// Country is calculated from the submitted client IP; it is not a second,
 	// independently spoofable preview input.
 	request.Country = ""
-	return Preview(p, request, ctx)
+	return Preview(p, request, ctx.RenderContext)
 }
 
 func (s *Service) Save(ctx context.Context, siteID string, p Policy, requestID string) (*Policy, error) {
@@ -244,15 +251,14 @@ func (s *Service) Save(ctx context.Context, siteID string, p Policy, requestID s
 	if err := Validate(p); err != nil {
 		return nil, app.ErrValidationFailedMsg(err.Error(), nil)
 	}
-	renderCtx, proxies, err := s.renderContext(site, p)
+	inputs, err := s.renderContext(site, p)
 	if err != nil {
 		return nil, err
 	}
-	compiled, err := Compile(site.ID, s.panelDir, p, renderCtx)
-	if err != nil {
+	if _, err := Compile(site.ID, s.panelDir, p, inputs.RenderContext); err != nil {
 		return nil, app.ErrValidationFailedMsg(err.Error(), nil)
 	}
-	if err := s.apply(ctx, site, p, compiled, proxies, renderCtx.AuthFiles, requestID, true, true); err != nil {
+	if err := s.apply(ctx, site, p, requestID, true, true); err != nil {
 		return nil, err
 	}
 	return s.store.Get(siteID)
@@ -289,22 +295,21 @@ func (s *Service) applyPolicy(ctx context.Context, siteID string, p Policy, requ
 	if err != nil {
 		return err
 	}
-	renderCtx, proxies, err := s.renderContext(site, p)
+	inputs, err := s.renderContext(site, p)
 	if err != nil {
 		return err
 	}
-	compiled, err := Compile(site.ID, s.panelDir, p, renderCtx)
-	if err != nil {
+	if _, err := Compile(site.ID, s.panelDir, p, inputs.RenderContext); err != nil {
 		return err
 	}
-	return s.apply(ctx, site, p, compiled, proxies, renderCtx.AuthFiles, requestID, mark, false)
+	return s.apply(ctx, site, p, requestID, mark, false)
 }
 
 func policyFile(path, content string, perm uint32) agentclient.FileChangeRequest {
 	return agentclient.FileChangeRequest{Type: "write", Path: path, ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)), Perm: perm}
 }
 
-func (s *Service) apply(ctx context.Context, site *repo.Site, p Policy, compiled *CompiledPolicy, proxies []string, authFiles map[string]string, requestID string, mark, save bool) error {
+func (s *Service) apply(ctx context.Context, site *repo.Site, p Policy, requestID string, mark, save bool) error {
 	release := s.acquireSite(site.ID)
 	defer release()
 	opID := app.NewOperationID()
@@ -329,11 +334,11 @@ func (s *Service) apply(ctx context.Context, site *repo.Site, p Policy, compiled
 				return err
 			}
 		}
-		renderCtx, currentProxies, prepErr := s.renderContext(site, p)
+		inputs, prepErr := s.renderContext(site, p)
 		if prepErr != nil {
 			return app.ErrValidationFailedMsg(prepErr.Error(), nil)
 		}
-		currentCompiled, prepErr := Compile(site.ID, s.panelDir, p, renderCtx)
+		compiled, prepErr := Compile(site.ID, s.panelDir, p, inputs.RenderContext)
 		if prepErr != nil {
 			return app.ErrValidationFailedMsg(prepErr.Error(), nil)
 		}
@@ -342,7 +347,6 @@ func (s *Service) apply(ctx context.Context, site *repo.Site, p Policy, compiled
 				return err
 			}
 		}
-		compiled, proxies, authFiles = currentCompiled, currentProxies, renderCtx.AuthFiles
 		// External configuration is independently managed. Its diagnostics are
 		// advisory; nginx -t remains authoritative for the write transaction.
 		accessPath := site.AccessLimitPath
@@ -382,7 +386,7 @@ func (s *Service) apply(ctx context.Context, site *repo.Site, p Policy, compiled
 				return app.ErrConflictMsg("访问策略已更新，请刷新后同步")
 			}
 		}
-		changes, err := s.buildFiles(site, p, compiled, proxies, authFiles, accessPath, patched)
+		changes, err := s.buildFiles(site, p, compiled, inputs, accessPath, patched)
 		if err != nil {
 			return err
 		}
@@ -430,18 +434,23 @@ func (s *Service) apply(ctx context.Context, site *repo.Site, p Policy, compiled
 	return nil
 }
 
-func (s *Service) buildFiles(site *repo.Site, p Policy, compiled *CompiledPolicy, proxies []string, authFiles map[string]string, accessPath string, patched []byte) ([]agentclient.FileChangeRequest, error) {
+func (s *Service) buildFiles(site *repo.Site, p Policy, compiled *CompiledPolicy, inputs policyInputs, accessPath string, patched []byte) ([]agentclient.FileChangeRequest, error) {
+	// 旧实现从前方依次插入代理，反向写入以保留配置顺序并避免多次复制正文。
 	server := compiled.ServerContent
-	for _, proxy := range proxies {
-		if _, err := netip.ParsePrefix(proxy); err != nil {
-			if _, addrErr := netip.ParseAddr(proxy); addrErr != nil {
-				return nil, fmt.Errorf("可信代理格式无效")
+	if len(inputs.proxies) > 0 {
+		var b strings.Builder
+		b.WriteString("real_ip_header X-Forwarded-For;\nreal_ip_recursive on;\n")
+		for i := len(inputs.proxies) - 1; i >= 0; i-- {
+			proxy := inputs.proxies[i]
+			if _, err := netip.ParsePrefix(proxy); err != nil {
+				if _, addrErr := netip.ParseAddr(proxy); addrErr != nil {
+					return nil, fmt.Errorf("可信代理格式无效")
+				}
 			}
+			b.WriteString("set_real_ip_from " + proxy + ";\n")
 		}
-		server = "set_real_ip_from " + proxy + ";\n" + server
-	}
-	if len(proxies) > 0 {
-		server = "real_ip_header X-Forwarded-For;\nreal_ip_recursive on;\n" + server
+		b.WriteString(server)
+		server = b.String()
 	}
 	files := make(map[string]string, len(compiled.Files)+4)
 	for path, content := range compiled.Files {
@@ -453,11 +462,8 @@ func (s *Service) buildFiles(site *repo.Site, p Policy, compiled *CompiledPolicy
 	if site.HotlinkPath != "" {
 		files[site.HotlinkPath] = "# Managed by unified access policy.\n"
 	}
-	accounts, err := s.backupAccounts(p)
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := json.Marshal(backupBundle{Policy: p, AuthFiles: authFiles, Accounts: accounts})
+	// 与认证文件共用同一次加载的账户，确保备份内容与实际下发的密码一致。
+	bundle, err := json.Marshal(backupBundle{Policy: p, AuthFiles: inputs.AuthFiles, Accounts: inputs.accounts})
 	if err != nil {
 		return nil, err
 	}
@@ -504,10 +510,10 @@ func (s *Service) RefreshActive(ctx context.Context, requestID string) error {
 	}
 	var errs []error
 	for _, item := range items {
-		if !s.Managed(item.SiteID) {
+		if item.Policy.Mode != "unified" {
 			continue
 		}
-		p, err := s.store.GetApplied(item.SiteID)
+		p, err := item.applied()
 		if err == nil && p != nil {
 			err = s.applyPolicy(ctx, item.SiteID, *p, requestID, false)
 		}

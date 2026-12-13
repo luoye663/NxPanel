@@ -23,25 +23,6 @@ type backupBundle struct {
 	Accounts  []*repo.AuthAccount `json:"accounts"`
 }
 
-func (s *Service) backupAccounts(p Policy) ([]*repo.AuthAccount, error) {
-	ids := referencedAccounts(p)
-	result := []*repo.AuthAccount{}
-	for start := 0; start < len(ids); start += 500 {
-		end := start + 500
-		if end > len(ids) {
-			end = len(ids)
-		}
-		rows, err := s.accounts.ListByIDs(ids[start:end])
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, rows...)
-	}
-	if len(result) != len(ids) {
-		return nil, fmt.Errorf("备份引用的访问账户不存在")
-	}
-	return result, nil
-}
 func referencedAccounts(p Policy) []string {
 	seen := map[string]bool{}
 	for _, r := range p.Rules {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -227,11 +228,15 @@ func TestServiceAuthenticationReferencesAreScopedAndUnique(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if body, err := service.authBody("site_policy", []string{"local", "global"}); err != nil || body != "global:{SHA}abc\nlocal:{SHA}abc\n" {
+	bodyFor := func(ids []string) (string, error) {
+		inputs, err := service.renderContext(&repo.Site{ID: "site_policy"}, Policy{DefaultAction: Action{Type: "auth", AccountIDs: ids}})
+		return inputs.AuthFiles["default"], err
+	}
+	if body, err := bodyFor([]string{"local", "global"}); err != nil || body != "global:{SHA}abc\nlocal:{SHA}abc\n" {
 		t.Fatalf("valid scoped accounts: %q, %v", body, err)
 	}
 	for _, ids := range [][]string{{"foreign"}, {"missing"}, {"global", "global"}, {"disabled"}} {
-		if _, err := service.authBody("site_policy", ids); err == nil {
+		if _, err := bodyFor(ids); err == nil {
 			t.Fatalf("invalid account IDs accepted: %#v", ids)
 		}
 	}
@@ -371,5 +376,62 @@ func TestServiceRejectsEditedLinkedProxyPath(t *testing.T) {
 	}
 	if p, err := service.store.Get("site_policy"); err != nil || p != nil {
 		t.Fatalf("invalid linked path persisted: %#v, %v", p, err)
+	}
+}
+
+func BenchmarkPolicyAuthentication(b *testing.B) {
+	for _, n := range []int{1, 10, 100, MaxRules} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			s := NewService(policyTestDB(b), nil, nil, nil, "/panel")
+			site, err := s.requireSite("site_policy")
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := s.accounts.Create(&repo.AuthAccount{ID: "shared", Scope: "global", Username: "shared", PasswordHash: "shared:{SHA}abc", Enabled: true}); err != nil {
+				b.Fatal(err)
+			}
+			p := serviceAllowPolicy()
+			for i := range n {
+				p.Rules = append(p.Rules, Rule{ID: fmt.Sprintf("r%d", i), Enabled: true, Match: "all", Action: Action{Type: "auth", AccountIDs: []string{"shared"}}})
+			}
+			for b.Loop() {
+				ctx, err := s.renderContext(site, p)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := Compile(site.ID, s.panelDir, p, ctx.RenderContext); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderAccountBatchesAndRefresh(t *testing.T) {
+	s, _, _, _ := policyServiceFixture(t)
+	site := &repo.Site{ID: "site_policy"}
+	p := serviceAllowPolicy()
+	ids := make([]string, 501)
+	for i := range ids {
+		id := fmt.Sprintf("a%03d", i)
+		ids[i] = id
+		if err := s.accounts.Create(&repo.AuthAccount{ID: id, Scope: "global", Username: id, Enabled: true, PasswordHash: id + ":hash"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.DefaultAction = Action{Type: "auth", AccountIDs: ids}
+	p.Rules = []Rule{{ID: "first", Enabled: true, Action: Action{Type: "auth", AccountIDs: []string{ids[500], ids[0]}}}}
+	inputs, err := s.renderContext(site, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs.accounts) != 501 || strings.Count(inputs.AuthFiles["default"], "\n") != 501 || inputs.AuthFiles["first"] != "a000:hash\na500:hash\n" {
+		t.Fatal("跨批次账户丢失或重复")
+	}
+	if err := s.accounts.Delete(ids[500]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.renderContext(site, p); err == nil {
+		t.Fatal("新一轮渲染复用了过期账户")
 	}
 }

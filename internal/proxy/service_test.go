@@ -496,14 +496,14 @@ func TestSyncRebuildsAuthHtpasswdFiles(t *testing.T) {
 
 func TestValidateProxyTimeoutDefaultsAndRange(t *testing.T) {
 	create := &CreateProxyRequest{Name: "defaults", LocationPath: "/", UpstreamURL: "http://service_api:8080", HostHeader: "$host"}
-	if err := validateCreateRequest(create); err != nil {
+	if err := validateProxyRequest(create); err != nil {
 		t.Fatal(err)
 	}
 	if create.ConnectTimeout != 60 || create.SendTimeout != 60 || create.ReadTimeout != 60 {
 		t.Fatalf("create defaults=%d/%d/%d", create.ConnectTimeout, create.SendTimeout, create.ReadTimeout)
 	}
 	update := &UpdateProxyRequest{Name: "defaults", LocationPath: "/", UpstreamURL: "http://service_api:8080", HostHeader: "$host"}
-	if err := validateUpdateRequest(update); err != nil {
+	if err := validateProxyRequest((*CreateProxyRequest)(update)); err != nil {
 		t.Fatal(err)
 	}
 	if update.ConnectTimeout != 60 || update.SendTimeout != 60 || update.ReadTimeout != 60 {
@@ -514,7 +514,7 @@ func TestValidateProxyTimeoutDefaultsAndRange(t *testing.T) {
 		{Name: "too-large", LocationPath: "/", HostHeader: "$host", ConnectTimeout: 60, SendTimeout: 3601, ReadTimeout: 60},
 	}
 	for _, request := range invalid {
-		if err := validateCreateRequest(request); err == nil || err.Code != app.ErrValidationFailed {
+		if err := validateProxyRequest(request); err == nil || err.Code != app.ErrValidationFailed {
 			t.Fatalf("invalid timeouts accepted: %#v err=%v", request, err)
 		}
 	}

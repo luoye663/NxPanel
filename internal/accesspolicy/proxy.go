@@ -53,11 +53,11 @@ func (s *Service) PrepareProxyChange(ctx context.Context, site *repo.Site, proxi
 	}
 	p.Rules = rules
 	p.PendingSource = "proxy"
-	renderCtx, trusted, err := s.renderContext(site, *p)
+	inputs, err := s.renderContext(site, *p)
 	if err != nil {
 		return fail(err)
 	}
-	compiled, err := Compile(site.ID, s.panelDir, *p, renderCtx)
+	compiled, err := Compile(site.ID, s.panelDir, *p, inputs.RenderContext)
 	if err != nil {
 		return fail(err)
 	}
@@ -89,7 +89,7 @@ func (s *Service) PrepareProxyChange(ctx context.Context, site *repo.Site, proxi
 	if accessPath == "" {
 		accessPath = filepath.Join(s.panelDir, "access-limit", site.PrimaryDomain+".conf")
 	}
-	policyChanges, err := s.buildFiles(site, *desired, compiled, trusted, renderCtx.AuthFiles, accessPath, main)
+	policyChanges, err := s.buildFiles(site, *desired, compiled, inputs, accessPath, main)
 	if err != nil {
 		_ = s.store.MarkError(site.ID, desired.Version, err.Error())
 		return fail(err)

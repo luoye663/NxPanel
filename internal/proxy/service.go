@@ -121,28 +121,7 @@ type CreateProxyRequest struct {
 }
 
 // UpdateProxyRequest 更新反代配置的请求参数
-type UpdateProxyRequest struct {
-	Name                       string   `json:"name"`
-	Enabled                    bool     `json:"enabled"`
-	LocationPath               string   `json:"location_path"`
-	UpstreamURL                string   `json:"upstream_url"`
-	UpstreamID                 *string  `json:"upstream_id"`
-	UpstreamScheme             string   `json:"upstream_scheme"`
-	ProxySSLServerName         string   `json:"proxy_ssl_server_name"`
-	ProxySSLVerify             *bool    `json:"proxy_ssl_verify"`
-	ProxySSLTrustedCertificate string   `json:"proxy_ssl_trusted_certificate"`
-	ProxySSLVerifyDepth        int      `json:"proxy_ssl_verify_depth"`
-	HostHeader                 string   `json:"host_header"`
-	WebSocketEnabled           bool     `json:"websocket_enabled"`
-	ConnectTimeout             int      `json:"connect_timeout"`
-	SendTimeout                int      `json:"send_timeout"`
-	ReadTimeout                int      `json:"read_timeout"`
-	CacheEnabled               bool     `json:"cache_enabled"`
-	CacheType                  string   `json:"cache_type"`
-	CacheTime                  int      `json:"cache_time"`
-	AuthEnabled                bool     `json:"auth_enabled"`
-	AuthAccountIDs             []string `json:"auth_account_ids"`
-}
+type UpdateProxyRequest CreateProxyRequest
 
 // ProxyResponse 反代配置响应
 type ProxyResponse struct {
@@ -223,16 +202,28 @@ func (svc *Service) Get(siteID, proxyID string) (*ProxyResponse, error) {
 // Create 创建反向代理配置
 // 数据流：校验 → 保存 desired state → 应用 Nginx 配置
 func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyRequest, requestID string) (*ProxyResponse, string, error) {
+	return svc.save(ctx, siteID, nil, req, requestID)
+}
+
+// Update 更新反向代理配置
+// 数据流：校验 → 保存 desired state → 应用 Nginx 配置
+func (svc *Service) Update(ctx context.Context, siteID, proxyID string, req *UpdateProxyRequest, requestID string) (*ProxyResponse, string, error) {
+	return svc.save(ctx, siteID, &proxyID, (*CreateProxyRequest)(req), requestID)
+}
+
+// updateID 为空指针才允许创建；更新时即便传入空 ID 也必须检查记录归属。
+func (svc *Service) save(ctx context.Context, siteID string, updateID *string, req *CreateProxyRequest, requestID string) (*ProxyResponse, string, error) {
 	svc.writeMu.Lock()
 	defer svc.writeMu.Unlock()
 	if err := svc.guardAccessPolicyWrite(siteID, false); err != nil {
 		return nil, "", err
 	}
-	if err := svc.rejectLegacyAuth(siteID, req.AuthEnabled, req.AuthAccountIDs); err != nil {
+	managedAuth := svc.accessPolicyOwnsAuth(siteID)
+	if err := rejectLegacyAuth(managedAuth, req.AuthEnabled, req.AuthAccountIDs); err != nil {
 		return nil, "", err
 	}
 
-	if err := validateCreateRequest(req); err != nil {
+	if err := validateProxyRequest(req); err != nil {
 		return nil, "", err
 	}
 
@@ -240,14 +231,27 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 	if err != nil {
 		return nil, "", err
 	}
+
+	var old *repo.SiteProxy
+	var proxyID string
+	if updateID != nil {
+		proxyID = *updateID
+		old, err = svc.proxyRepo.GetByID(proxyID)
+		if err != nil {
+			return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
+		}
+		if old == nil || old.SiteID != siteID {
+			return nil, "", app.NewAppError(app.ErrNotFound, "代理配置不存在", nil)
+		}
+	}
 	target, err := svc.resolveTarget(ctx, req.UpstreamID, req.UpstreamScheme, req.UpstreamURL,
 		req.ProxySSLServerName, req.ProxySSLVerify, req.ProxySSLTrustedCertificate, req.ProxySSLVerifyDepth)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// 路径冲突检测
-	if err := svc.checkPathConflict(siteID, req.LocationPath, ""); err != nil {
+	// 路径冲突检测（排除自己）
+	if err := svc.checkPathConflict(siteID, req.LocationPath, proxyID); err != nil {
 		return nil, "", err
 	}
 	accounts, accountIDs, err := svc.validateAuthAccounts(siteID, req.AuthAccountIDs, req.AuthEnabled)
@@ -256,7 +260,7 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 	}
 
 	proxy := &repo.SiteProxy{
-		ID:                         app.NewOperationID(),
+		ID:                         proxyID,
 		SiteID:                     siteID,
 		Name:                       req.Name,
 		Enabled:                    req.Enabled,
@@ -278,16 +282,39 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 		CacheTime:                  req.CacheTime,
 		AuthEnabled:                req.AuthEnabled,
 	}
-	proxy.AuthHtpasswdPath = proxyHtpasswdPath(svc.panelDir, proxy.ID)
 
-	if err := svc.proxyRepo.Create(proxy); err != nil {
+	action, verb, write := "proxy.create", "创建", svc.proxyRepo.Create
+	if old == nil {
+		proxy.ID = app.NewOperationID()
+	} else {
+		action, verb, write = "proxy.update", "更新", svc.proxyRepo.Update
+		proxy.CreatedAt = old.CreatedAt
+		proxy.AuthHtpasswdPath = old.AuthHtpasswdPath
+		// 统一策略接管后仍需保留旧账户关系，防止反代编辑覆盖原有认证信息。
+		if managedAuth {
+			proxy.AuthEnabled = old.AuthEnabled
+			accountIDs, err = svc.proxyRepo.GetAccountIDs(old.ID)
+			if err != nil {
+				return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
+			}
+		}
+	}
+	if proxy.AuthHtpasswdPath == "" {
+		proxy.AuthHtpasswdPath = proxyHtpasswdPath(svc.panelDir, proxy.ID)
+	}
+	if err := write(proxy); err != nil {
 		if isForeignKeyConstraint(err) {
 			return nil, "", app.NewAppError(app.ErrValidationFailed, "引用的 upstream 不存在或已被删除", nil)
 		}
-		return nil, "", app.NewAppError(app.ErrInternalError, "创建反代配置失败: "+err.Error(), nil)
+		return nil, "", app.NewAppError(app.ErrInternalError, verb+"反代配置失败: "+err.Error(), nil)
 	}
+	// 只在账户关系持久化失败时补偿数据库。之后 Agent 的结果可能不确定，必须保留 desired。
 	if err := svc.proxyRepo.SetAccountIDs(proxy.ID, accountIDs); err != nil {
-		_ = svc.proxyRepo.Delete(proxy.ID)
+		if old == nil {
+			_ = svc.proxyRepo.Delete(proxy.ID)
+		} else {
+			_ = svc.proxyRepo.Update(old)
+		}
 		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
 
@@ -296,139 +323,27 @@ func (svc *Service) Create(ctx context.Context, siteID string, req *CreateProxyR
 		return nil, "", desiredSyncError(app.ErrInternalError, "读取代理配置失败: "+err.Error(), "", "not_attempted")
 	}
 	extraFiles := map[string]string{}
-	if proxy.AuthEnabled {
+	if proxy.AuthEnabled && !managedAuth {
 		extraFiles[proxy.AuthHtpasswdPath] = accesslimit.AccountFileContent(accounts)
 	}
-	opID, err := svc.applyNginxConfig(ctx, site, allProxies, "proxy.create", requestID, extraFiles)
+	opID, err := svc.applyNginxConfig(ctx, site, allProxies, action, requestID, extraFiles, managedAuth)
 	if err != nil {
 		return nil, "", err
 	}
 
-	slog.Info("反代配置创建成功", "site_id", siteID, "proxy_id", proxy.ID, "operation_id", opID)
+	if old != nil {
+		// 如果关闭了代理或关闭/切换了缓存，清理旧的缓存目录
+		if old.CacheEnabled && (!req.Enabled || !req.CacheEnabled || old.CacheType != req.CacheType) {
+			svc.cleanupCache(ctx, site, old.CacheType)
+		}
+		if !proxy.AuthEnabled && old.AuthHtpasswdPath != "" {
+			if err := svc.agent.FilesRemove(ctx, []string{old.AuthHtpasswdPath}); err != nil {
+				slog.Warn("删除反代访问限制 htpasswd 失败", "error", err, "path", old.AuthHtpasswdPath)
+			}
+		}
+	}
+	slog.Info("反代配置"+verb+"成功", "site_id", siteID, "proxy_id", proxy.ID, "operation_id", opID)
 	resp, err := svc.toProxyResponse(proxy)
-	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	return resp, opID, nil
-}
-
-// Update 更新反向代理配置
-// 数据流：校验 → 保存 desired state → 应用 Nginx 配置
-func (svc *Service) Update(ctx context.Context, siteID, proxyID string, req *UpdateProxyRequest, requestID string) (*ProxyResponse, string, error) {
-	svc.writeMu.Lock()
-	defer svc.writeMu.Unlock()
-	if err := svc.guardAccessPolicyWrite(siteID, false); err != nil {
-		return nil, "", err
-	}
-	if err := svc.rejectLegacyAuth(siteID, req.AuthEnabled, req.AuthAccountIDs); err != nil {
-		return nil, "", err
-	}
-
-	if err := validateUpdateRequest(req); err != nil {
-		return nil, "", err
-	}
-
-	site, err := sitequery.Require(svc.siteRepo, siteID)
-	if err != nil {
-		return nil, "", err
-	}
-
-	existing, err := svc.proxyRepo.GetByID(proxyID)
-	if err != nil {
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if existing == nil || existing.SiteID != siteID {
-		return nil, "", app.NewAppError(app.ErrNotFound, "代理配置不存在", nil)
-	}
-	target, err := svc.resolveTarget(ctx, req.UpstreamID, req.UpstreamScheme, req.UpstreamURL,
-		req.ProxySSLServerName, req.ProxySSLVerify, req.ProxySSLTrustedCertificate, req.ProxySSLVerifyDepth)
-	if err != nil {
-		return nil, "", err
-	}
-
-	// 路径冲突检测（排除自己）
-	if err := svc.checkPathConflict(siteID, req.LocationPath, proxyID); err != nil {
-		return nil, "", err
-	}
-	accounts, accountIDs, err := svc.validateAuthAccounts(siteID, req.AuthAccountIDs, req.AuthEnabled)
-	if err != nil {
-		return nil, "", err
-	}
-	managedAuth := svc.accessPolicyOwnsAuth(siteID)
-	if managedAuth {
-		accountIDs, err = svc.proxyRepo.GetAccountIDs(existing.ID)
-		if err != nil {
-			return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-	}
-
-	// 保存旧的缓存状态，用于判断是否需要清理
-	oldProxy := *existing
-	oldCacheEnabled := existing.CacheEnabled
-	oldCacheType := existing.CacheType
-	oldAuthHtpasswdPath := existing.AuthHtpasswdPath
-
-	existing.Name = req.Name
-	existing.Enabled = req.Enabled
-	existing.LocationPath = req.LocationPath
-	existing.UpstreamURL = target.url
-	existing.UpstreamID = target.id
-	existing.UpstreamScheme = target.scheme
-	existing.ProxySSLServerName = target.serverName
-	existing.ProxySSLVerify = target.verify
-	existing.ProxySSLTrustedCertificate = target.trustedCertificate
-	existing.ProxySSLVerifyDepth = target.verifyDepth
-	existing.HostHeader = req.HostHeader
-	existing.WebSocketEnabled = req.WebSocketEnabled
-	existing.ConnectTimeout = req.ConnectTimeout
-	existing.SendTimeout = req.SendTimeout
-	existing.ReadTimeout = req.ReadTimeout
-	existing.CacheEnabled = req.CacheEnabled
-	existing.CacheType = req.CacheType
-	existing.CacheTime = req.CacheTime
-	if !managedAuth {
-		existing.AuthEnabled = req.AuthEnabled
-	}
-	if existing.AuthHtpasswdPath == "" {
-		existing.AuthHtpasswdPath = proxyHtpasswdPath(svc.panelDir, existing.ID)
-	}
-
-	if err := svc.proxyRepo.Update(existing); err != nil {
-		if isForeignKeyConstraint(err) {
-			return nil, "", app.NewAppError(app.ErrValidationFailed, "引用的 upstream 不存在或已被删除", nil)
-		}
-		return nil, "", app.NewAppError(app.ErrInternalError, "更新反代配置失败: "+err.Error(), nil)
-	}
-	if err := svc.proxyRepo.SetAccountIDs(existing.ID, accountIDs); err != nil {
-		_ = svc.proxyRepo.Update(&oldProxy)
-		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-
-	allProxies, err := svc.proxyRepo.ListBySiteID(siteID)
-	if err != nil {
-		return nil, "", desiredSyncError(app.ErrInternalError, "读取代理配置失败: "+err.Error(), "", "not_attempted")
-	}
-	extraFiles := map[string]string{}
-	if existing.AuthEnabled && !managedAuth {
-		extraFiles[existing.AuthHtpasswdPath] = accesslimit.AccountFileContent(accounts)
-	}
-	opID, err := svc.applyNginxConfig(ctx, site, allProxies, "proxy.update", requestID, extraFiles)
-	if err != nil {
-		return nil, "", err
-	}
-
-	// 如果关闭了代理或关闭/切换了缓存，清理旧的缓存目录
-	if oldCacheEnabled && (!req.Enabled || !req.CacheEnabled || oldCacheType != req.CacheType) {
-		svc.cleanupCache(ctx, site, oldCacheType)
-	}
-	if !existing.AuthEnabled && oldAuthHtpasswdPath != "" {
-		if err := svc.agent.FilesRemove(ctx, []string{oldAuthHtpasswdPath}); err != nil {
-			slog.Warn("删除反代访问限制 htpasswd 失败", "error", err, "path", oldAuthHtpasswdPath)
-		}
-	}
-
-	slog.Info("反代配置更新成功", "site_id", siteID, "proxy_id", proxyID, "operation_id", opID)
-	resp, err := svc.toProxyResponse(existing)
 	if err != nil {
 		return nil, "", app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
@@ -465,7 +380,7 @@ func (svc *Service) Delete(ctx context.Context, siteID, proxyID string, requestI
 		return "", desiredSyncError(app.ErrInternalError, "读取代理配置失败: "+err.Error(), "", "not_attempted")
 	}
 
-	opID, err := svc.applyNginxConfig(ctx, site, remainingProxies, "proxy.delete", requestID, nil)
+	opID, err := svc.applyNginxConfig(ctx, site, remainingProxies, "proxy.delete", requestID, nil, svc.accessPolicyOwnsAuth(siteID))
 	if err != nil {
 		return opID, err
 	}
@@ -507,9 +422,10 @@ func (svc *Service) Sync(ctx context.Context, siteID, requestID string) (string,
 	if err != nil {
 		return "", desiredSyncError(app.ErrInternalError, "读取代理配置失败: "+err.Error(), "", "not_attempted")
 	}
+	managedAuth := svc.accessPolicyOwnsAuth(siteID)
 	extraFiles := make(map[string]string)
 	for _, proxy := range proxies {
-		if !proxy.AuthEnabled || svc.accessPolicyOwnsAuth(siteID) {
+		if !proxy.AuthEnabled || managedAuth {
 			continue
 		}
 		if proxy.AuthHtpasswdPath == "" {
@@ -521,11 +437,11 @@ func (svc *Service) Sync(ctx context.Context, siteID, requestID string) (string,
 		}
 		extraFiles[proxy.AuthHtpasswdPath] = accesslimit.AccountFileContent(accounts)
 	}
-	return svc.applyNginxConfig(ctx, site, proxies, "proxy.sync", requestID, extraFiles)
+	return svc.applyNginxConfig(ctx, site, proxies, "proxy.sync", requestID, extraFiles, managedAuth)
 }
 
 // applyNginxConfig 应用 Nginx 配置
-func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxies []*repo.SiteProxy, action, requestID string, extraFiles map[string]string) (string, error) {
+func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxies []*repo.SiteProxy, action, requestID string, extraFiles map[string]string, managedAuth bool) (string, error) {
 	opID := app.NewOperationID()
 	if err := svc.opRepo.Create(&repo.Operation{
 		ID: opID, Action: action, TargetType: "site", TargetID: site.ID,
@@ -546,7 +462,13 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 	data := &nginx.RenderData{
 		Proxies: make([]*nginx.ProxyData, 0, len(proxies)),
 	}
+
+	var needNginxCache, needFileCache bool
 	for _, p := range proxies {
+		if p.Enabled && p.CacheEnabled {
+			needNginxCache = needNginxCache || p.CacheType == "nginx"
+			needFileCache = needFileCache || p.CacheType == "file"
+		}
 		data.Proxies = append(data.Proxies, &nginx.ProxyData{
 			ID:                         p.ID,
 			Name:                       p.Name,
@@ -568,7 +490,7 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 			CacheType:                  p.CacheType,
 			CacheTime:                  p.CacheTime,
 			CachePath:                  site.RootPath + "/.cache/proxy",
-			AuthEnabled:                p.AuthEnabled && !svc.accessPolicyOwnsAuth(site.ID),
+			AuthEnabled:                p.AuthEnabled && !managedAuth,
 			AuthHtpasswdPath:           p.AuthHtpasswdPath,
 		})
 	}
@@ -591,15 +513,6 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 			ContentBase64: base64.StdEncoding.EncodeToString(patched),
 			Perm:          0644,
 		},
-	}
-
-	// 检查是否需要创建 Nginx 缓存目录和配置
-	needNginxCache := false
-	for _, p := range proxies {
-		if p.CacheEnabled && p.CacheType == "nginx" && p.Enabled {
-			needNginxCache = true
-			break
-		}
 	}
 
 	proxyCacheConfPath := filepath.Join(svc.panelDir, "conf.d", "proxy-cache.conf")
@@ -628,18 +541,9 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 		})
 	}
 
-	// 文件缓存目录由事务内的 mkdir 创建（确保 nginx -t 时 proxy_temp_path 存在），
-	// 事务后的 FilesMkdir RPC 负责 chown（agent 自动 applyWebOwner）
-	for _, p := range proxies {
-		if p.CacheEnabled && p.CacheType == "file" && p.Enabled {
-			cacheDir := filepath.Join(site.RootPath, ".cache", "proxy")
-			changes = append(changes, agentclient.FileChangeRequest{
-				Type: "mkdir",
-				Path: cacheDir,
-				Perm: 0755,
-			})
-			break
-		}
+	// 在 nginx -t 之前创建缓存目录，事务成功后再设置所有者。
+	if needFileCache {
+		changes = append(changes, agentclient.FileChangeRequest{Type: "mkdir", Path: filepath.Join(site.RootPath, ".cache", "proxy"), Perm: 0755})
 	}
 	for path, content := range extraFiles {
 		if strings.TrimSpace(path) == "" {
@@ -655,7 +559,7 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 	}
 
 	var finishPolicy func(error) error
-	if svc.accessPolicyOwnsAuth(site.ID) && svc.accessPolicyPrepare != nil {
+	if managedAuth && svc.accessPolicyPrepare != nil {
 		changes, finishPolicy, err = svc.accessPolicyPrepare(ctx, site, proxies, changes)
 		if err != nil {
 			return opID, svc.failConfigApply(ctx, opID, app.ErrInternalError, fmt.Errorf("准备访问策略失败: %w", err), "not_attempted")
@@ -698,19 +602,16 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 	}
 
 	// 事务成功后，设置文件缓存目录所有者（确保 nginx 可读写）
-	for _, p := range proxies {
-		if p.CacheEnabled && p.CacheType == "file" && p.Enabled {
-			cacheDir := filepath.Join(site.RootPath, ".cache")
-			if svc.webUser != "" {
-				if err := svc.agent.FilesChown(ctx, cacheDir, svc.webUser, svc.webGroup, true); err != nil {
-					slog.Warn("设置文件缓存目录所有者失败", "error", err, "path", cacheDir)
-				}
-			} else {
-				if err := svc.agent.FilesChmod(ctx, cacheDir, "0777", true); err != nil {
-					slog.Warn("设置文件缓存目录权限失败", "error", err, "path", cacheDir)
-				}
+	if needFileCache {
+		cacheDir := filepath.Join(site.RootPath, ".cache")
+		if svc.webUser != "" {
+			if err := svc.agent.FilesChown(ctx, cacheDir, svc.webUser, svc.webGroup, true); err != nil {
+				slog.Warn("设置文件缓存目录所有者失败", "error", err, "path", cacheDir)
 			}
-			break
+		} else {
+			if err := svc.agent.FilesChmod(ctx, cacheDir, "0777", true); err != nil {
+				slog.Warn("设置文件缓存目录权限失败", "error", err, "path", cacheDir)
+			}
 		}
 	}
 
@@ -792,14 +693,8 @@ func (svc *Service) checkPathConflict(siteID, locationPath, excludeID string) er
 	return nil
 }
 
-// validateCreateRequest 校验创建请求
-func validateCreateRequest(req *CreateProxyRequest) *app.AppError {
-	return validateProxyFields(&req.Name, &req.LocationPath, &req.HostHeader,
-		&req.ConnectTimeout, &req.SendTimeout, &req.ReadTimeout, req.CacheEnabled, req.CacheType, req.CacheTime)
-}
-
-// validateUpdateRequest 校验更新请求
-func validateUpdateRequest(req *UpdateProxyRequest) *app.AppError {
+// validateProxyRequest 校验创建请求
+func validateProxyRequest(req *CreateProxyRequest) *app.AppError {
 	return validateProxyFields(&req.Name, &req.LocationPath, &req.HostHeader,
 		&req.ConnectTimeout, &req.SendTimeout, &req.ReadTimeout, req.CacheEnabled, req.CacheType, req.CacheTime)
 }

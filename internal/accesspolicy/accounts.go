@@ -2,60 +2,54 @@ package accesspolicy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 )
 
-// Validate every reference, including inactive rules, before serializing any
-// snapshot. An inactive rule must not smuggle another site's password into a
-// backup or become invalid merely by switching its enabled flag later.
-func (s *Service) validateAccountReferences(siteID string, p Policy) error {
-	actions := []Action{p.DefaultAction}
+// 停用的规则也会进入备份。逐动作检查重复引用后，按唯一 ID 分批加载，
+// 只在本轮渲染内复用，锁内重检不能沿用锁外预检的账户状态。
+func (s *Service) resolveAccounts(siteID string, p Policy) ([]*repo.AuthAccount, error) {
+	actions := make([]Action, 1, len(p.Rules)+1)
+	actions[0] = p.DefaultAction
 	for _, rule := range p.Rules {
 		actions = append(actions, rule.Action)
 	}
-	ids := map[string]bool{}
 	for _, action := range actions {
 		if action.Type != "auth" && len(action.AccountIDs) > 0 {
-			return app.ErrValidationFailedMsg("只有密码验证动作可以引用访问账户", nil)
+			return nil, app.ErrValidationFailedMsg("只有密码验证动作可以引用访问账户", nil)
 		}
 		seen := map[string]bool{}
 		for _, id := range action.AccountIDs {
 			if seen[id] {
-				return app.ErrValidationFailedMsg("密码规则不能重复引用同一账户", nil)
+				return nil, app.ErrValidationFailedMsg("密码规则不能重复引用同一账户", nil)
 			}
 			seen[id] = true
-			ids[id] = true
 		}
 	}
+	ids := referencedAccounts(p)
 	if len(ids) > MaxConditionValues {
-		return app.ErrValidationFailedMsg("访问策略引用账户过多", nil)
+		return nil, app.ErrValidationFailedMsg("访问策略引用账户过多", nil)
 	}
-	list := make([]string, 0, len(ids))
-	for id := range ids {
-		list = append(list, id)
-	}
-	for start := 0; start < len(list); start += 500 {
-		end := start + 500
-		if end > len(list) {
-			end = len(list)
-		}
-		accounts, err := s.accounts.ListByIDs(list[start:end])
+	result := make([]*repo.AuthAccount, 0, len(ids))
+	for batch := range slices.Chunk(ids, 500) {
+		accounts, err := s.accounts.ListByIDs(batch)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if len(accounts) != end-start {
-			return app.ErrValidationFailedMsg("引用的访问账户不存在", nil)
+		if len(accounts) != len(batch) {
+			return nil, app.ErrValidationFailedMsg("引用的访问账户不存在", nil)
 		}
 		for _, account := range accounts {
 			if account.Scope != "global" && account.SiteID != siteID {
-				return app.ErrValidationFailedMsg("访问账户不属于当前站点", nil)
+				return nil, app.ErrValidationFailedMsg("访问账户不属于当前站点", nil)
 			}
 		}
+		result = append(result, accounts...)
 	}
-	return nil
+	return result, nil
 }
 
 // CheckAccountChange considers both live rules and pending edits. Deleting a
@@ -69,7 +63,7 @@ func (s *Service) CheckAccountChange(id string, replacement *repo.AuthAccount) e
 	}
 	for _, item := range items {
 		policies := []Policy{item.Policy}
-		applied, err := s.store.GetApplied(item.SiteID)
+		applied, err := item.applied()
 		if err != nil {
 			return err
 		}

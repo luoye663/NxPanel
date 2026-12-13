@@ -96,7 +96,7 @@ func Compile(siteID, panelDir string, p Policy, ctx RenderContext) (*CompiledPol
 			if r.ID == "default" {
 				slot = MaxRules
 			}
-			file := AuthSlotPaths(siteID, panelDir)[slot]
+			file := authSlotPath(panelDir, suffix, slot)
 			authPaths[r.ID] = file
 			result.Files[file] = body
 			hasAuth = true
@@ -250,7 +250,10 @@ func renderCondition(b *strings.Builder, variable, base string, c Condition) err
 	b.WriteString("}\n")
 	return nil
 }
-func quote(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"` }
+
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+func quote(s string) string { return `"` + quoteEscaper.Replace(s) + `"` }
 
 func expandServerNames(c Condition, names []string) Condition {
 	if c.Kind != "referer" {
@@ -272,13 +275,17 @@ func expandServerNames(c Condition, names []string) Condition {
 	return c
 }
 
+func authSlotPath(panelDir, suffix string, slot int) string {
+	return filepath.Join(panelDir, "access-policy", fmt.Sprintf("%s-slot-%d.htpasswd", suffix, slot))
+}
+
 // AuthSlotPaths is stable across rule edits, so backup archive positions never
 // depend on the current rule IDs, their order, or the number of auth rules.
 func AuthSlotPaths(siteID, panelDir string) []string {
 	suffix := fmt.Sprintf("%x", sha256.Sum256([]byte(siteID)))[:16]
 	paths := make([]string, MaxRules+1)
 	for i := range paths {
-		paths[i] = filepath.Join(panelDir, "access-policy", fmt.Sprintf("%s-slot-%d.htpasswd", suffix, i))
+		paths[i] = authSlotPath(panelDir, suffix, i)
 	}
 	return paths
 }
