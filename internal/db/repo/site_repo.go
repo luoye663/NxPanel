@@ -15,21 +15,22 @@ func NewSiteRepo(db *sql.DB) *SiteRepo {
 	return &SiteRepo{db: db}
 }
 
-const siteSelect = `SELECT id, primary_domain, domains_json, bindings_json, status,
+const siteColumns = `SELECT id, primary_domain, domains_json, bindings_json, status,
 			http_port, https_port, root_path, index_files,
 			access_log_enabled, access_log_path, error_log_path,
 			config_path, enabled_path, rewrite_path, access_limit_path,
 			hotlink_path, autoindex_enabled, autoindex_exact_size, autoindex_localtime, autoindex_format, error_page_404, error_page_403,
 			marker_version, last_sync_warning,
-			created_at, updated_at, maintenance_enabled, EXISTS(SELECT 1 FROM site_maintenance WHERE site_id=sites.id AND apply_status='pending')
-		FROM sites`
+			created_at, updated_at, maintenance_enabled, EXISTS(SELECT 1 FROM site_maintenance WHERE site_id=sites.id AND apply_status='pending')`
+const siteSelect = siteColumns + " FROM sites"
 
-func scanSite(row scanner) (*Site, error) {
+func scanSite(row scanner) (*Site, error) { return scanSiteFields(row) }
+func scanSiteFields(row scanner, extra ...any) (*Site, error) {
 	s := &Site{}
 	var accessLogInt, autoindexInt, autoindexExactSizeInt, autoindexLocaltimeInt int
 	var bindingsJSON, accessLimitPath, hotlinkPath sql.NullString
 
-	err := scanFields(row,
+	fields := []any{
 		&s.ID, &s.PrimaryDomain, &s.DomainsJSON, &bindingsJSON, &s.Status,
 		&s.HTTPPort, &s.HTTPSPort, &s.RootPath, &s.IndexFiles,
 		&accessLogInt, &s.AccessLogPath, &s.ErrorLogPath,
@@ -37,7 +38,8 @@ func scanSite(row scanner) (*Site, error) {
 		&hotlinkPath, &autoindexInt, &autoindexExactSizeInt, &autoindexLocaltimeInt, &s.AutoindexFormat, &s.ErrorPage404, &s.ErrorPage403,
 		&s.MarkerVersion, &s.LastSyncWarning,
 		&s.CreatedAt, &s.UpdatedAt, &s.MaintenanceEnabled, &s.MaintenancePending,
-	)
+	}
+	err := scanFields(row, append(fields, extra...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -222,4 +224,28 @@ func (r *SiteRepo) Exists(id string) (bool, error) {
 		return false, fmt.Errorf("查询站点失败 id=%s: %w", id, err)
 	}
 	return exists, nil
+}
+
+// 详情保持原 GetBySiteID 的首条反代语义，不能替换为“任意反代已启用”。
+func (r *SiteRepo) Detail(ctx context.Context, id string) (*Site, bool, bool, error) {
+	var proxy, ssl int
+	site, err := scanSiteFields(r.db.QueryRowContext(ctx, siteColumns+`,
+ COALESCE((SELECT enabled FROM site_proxy WHERE site_id=sites.id ORDER BY location_path LIMIT 1),0),
+ COALESCE((SELECT enabled FROM site_ssl WHERE site_id=sites.id),0)
+ FROM sites WHERE id=?`, id), &proxy, &ssl)
+	if err == sql.ErrNoRows {
+		return nil, false, false, nil
+	}
+	if err != nil {
+		return nil, false, false, fmt.Errorf("查询站点失败 id=%s: %w", id, err)
+	}
+	return site, proxy == 1, ssl == 1, nil
+}
+
+// 读取 Agent 文件期间用户可能已经修改站点。只更新仍匹配原配置的日志字段。
+func (r *SiteRepo) SyncImportedLogs(ctx context.Context, site *Site, accessLog, errorLog string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE sites SET access_log_path=?,error_log_path=?,updated_at=?
+ WHERE id=? AND config_path=? AND enabled_path=config_path AND primary_domain=? AND access_log_path=? AND error_log_path=?`,
+		accessLog, errorLog, time.Now().UTC().Format(time.RFC3339), site.ID, site.ConfigPath, site.PrimaryDomain, site.AccessLogPath, site.ErrorLogPath)
+	return err
 }

@@ -60,7 +60,7 @@ func TestSiteLifecyclePolicyUsesOriginalTransaction(t *testing.T) {
 	defer agent.Close()
 	cfg := &app.Config{Nginx: app.NginxConfig{PanelDir: "/panel", LogDir: "/logs"}}
 	siteRepo := repo.NewSiteRepo(database)
-	siteSvc := sites.NewService(database, siteRepo, repo.NewProxyRepo(database), repo.NewSSLRepo(database), repo.NewRewriteRepo(database), repo.NewOperationRepo(database), agent, cfg)
+	siteSvc := sites.NewService(database, siteRepo, repo.NewSSLRepo(database), repo.NewRewriteRepo(database), repo.NewOperationRepo(database), agent, cfg)
 	policySvc := NewService(database, agent, nil, nil, "/panel")
 	siteSvc.SetAccessPolicyHooks(policySvc.PrepareSiteCreate, policySvc.FinishSiteCreate, policySvc.SiteDeleteFiles)
 	created, opID, err := siteSvc.Create(context.Background(), &sites.CreateSiteRequest{Bindings: []sites.Binding{{Domain: "fresh.example.com", Port: 80}}, RootPath: "/var/www/fresh", EnableAfterCreate: true}, "create-test")

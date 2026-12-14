@@ -225,3 +225,56 @@ func TestReadNginxPSS(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeVersionCache(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nginx")
+	write := func(version string) {
+		t.Helper()
+		path := bin + ".new"
+		script := "#!/bin/sh\necho probe >> \"$0.count\"\necho " + version + " >&2\n"
+		if version == "bad" {
+			script += "exit 1\n"
+		}
+		if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path, bin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first")
+	e := NewNginxExecutorWithDefaults(bin, "/a.conf")
+	results := make(chan error, 12)
+	for range cap(results) {
+		go func() {
+			result, err := e.runtimeVersion(t.Context(), bin)
+			if err == nil && result.Stderr != "first\n" {
+				err = fmt.Errorf("探测结果不一致: %q", result.Stderr)
+			}
+			results <- err
+		}()
+	}
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("bad")
+	for range 2 {
+		if _, err := e.runtimeVersion(t.Context(), bin); err == nil {
+			t.Fatal("复用了失败或过期结果")
+		}
+	}
+	write("other")
+	for range 2 {
+		result, err := e.runtimeVersion(t.Context(), bin)
+		if err != nil || result.Stderr != "other\n" {
+			t.Fatalf("替换后未重新探测: %+v %v", result, err)
+		}
+	}
+	data, err := os.ReadFile(bin + ".count")
+	if err != nil || strings.Count(string(data), "probe") != 4 {
+		t.Fatalf("实际探测: %q %v", data, err)
+	}
+}

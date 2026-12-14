@@ -27,7 +27,6 @@ type Service struct {
 	deleteAccessPolicyFiles   func(string) []agentclient.FileChangeRequest
 	db                        *sql.DB
 	siteRepo                  *repo.SiteRepo
-	proxyRepo                 *repo.ProxyRepo
 	sslRepo                   *repo.SSLRepo
 	rewriteRepo               *repo.RewriteRepo
 	opRepo                    *repo.OperationRepo
@@ -47,7 +46,6 @@ type SettingsServiceProvider interface {
 func NewService(
 	db *sql.DB,
 	siteRepo *repo.SiteRepo,
-	proxyRepo *repo.ProxyRepo,
 	sslRepo *repo.SSLRepo,
 	rewriteRepo *repo.RewriteRepo,
 	opRepo *repo.OperationRepo,
@@ -57,7 +55,6 @@ func NewService(
 	svc := &Service{
 		db:          db,
 		siteRepo:    siteRepo,
-		proxyRepo:   proxyRepo,
 		sslRepo:     sslRepo,
 		rewriteRepo: rewriteRepo,
 		opRepo:      opRepo,
@@ -331,16 +328,31 @@ func (svc *Service) RootPath(ctx context.Context, siteID string) string {
 	return path
 }
 
-func (svc *Service) Get(siteID string) (*repo.Site, *repo.SiteProxy, *repo.SiteSSL, error) {
-	site, err := sitequery.Require(svc.siteRepo, siteID)
+type Detail struct {
+	*repo.Site
+	ProxyEnabled, SSLEnabled bool
+	MarkerStatus             nginx.MarkerStatus
+}
+
+func (svc *Service) Get(ctx context.Context, siteID string) (*Detail, error) {
+	site, proxy, ssl, err := svc.siteRepo.Detail(ctx, siteID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
-
-	proxy, _ := svc.proxyRepo.GetBySiteID(siteID)
-	ssl, _ := svc.sslRepo.GetBySiteID(siteID)
-
-	return site, proxy, ssl, nil
+	if site == nil {
+		return nil, app.ErrNotFoundMsg("站点不存在")
+	}
+	detail := &Detail{Site: site, ProxyEnabled: proxy, SSLEnabled: ssl}
+	// 同一次文件读取同时用于标记检查和导入站点的日志同步，避免两次 RPC 看到不同版本。
+	if svc.agent != nil && site.ConfigPath != "" {
+		if content, _, err := svc.agent.ReadFile(ctx, site.ConfigPath); err == nil {
+			detail.MarkerStatus = nginx.ValidateRequiredMarkers(content, nginx.RequiredSiteMarkers())
+			if site.ConfigPath == site.EnabledPath {
+				svc.syncLogPaths(ctx, site, string(content))
+			}
+		}
+	}
+	return detail, nil
 }
 
 func (svc *Service) ImportWarnings(ctx context.Context, site *repo.Site) []string {
@@ -350,37 +362,15 @@ func (svc *Service) ImportWarnings(ctx context.Context, site *repo.Site) []strin
 	return importWarningsForPaths(svc.agentRoots(ctx), site.ConfigPath, site.RootPath, site.AccessLogPath, site.ErrorLogPath)
 }
 
-// RefreshLogPaths reads the config file and re-extracts server-level
-// access_log/error_log paths. If they differ from the DB values, the DB
-// is updated. Returns the (possibly updated) site and whether a change
-// was persisted. This keeps imported sites in sync when users edit
-// config files externally.
-func (svc *Service) RefreshLogPaths(ctx context.Context, site *repo.Site) (*repo.Site, bool) {
-	if site == nil || site.ConfigPath == "" {
-		return site, false
+func (svc *Service) syncLogPaths(ctx context.Context, site *repo.Site, content string) {
+	access, errLog, err := nginxpatch.ServerLogPaths(content, site.PrimaryDomain)
+	if err != nil || access == site.AccessLogPath && errLog == site.ErrorLogPath {
+		return
 	}
-	content, _, err := svc.agent.ReadFile(ctx, site.ConfigPath)
-	if err != nil {
-		return site, false
+	if err := svc.siteRepo.SyncImportedLogs(ctx, site, access, errLog); err != nil {
+		slog.Warn("同步导入站点日志路径失败", "site_id", site.ID, "error", err)
 	}
-	accessLog, errorLog, locateErr := nginxpatch.ServerLogPaths(string(content), site.PrimaryDomain)
-	if locateErr != nil {
-		return site, false
-	}
-	changed := false
-	if accessLog != site.AccessLogPath {
-		site.AccessLogPath = accessLog
-		changed = true
-	}
-	if errorLog != site.ErrorLogPath {
-		site.ErrorLogPath = errorLog
-		changed = true
-	}
-	if changed {
-		_ = svc.siteRepo.Update(site)
-		slog.Info("导入站点日志路径已同步", "site_id", site.ID, "access_log", accessLog, "error_log", errorLog)
-	}
-	return site, changed
+	site.AccessLogPath, site.ErrorLogPath = access, errLog
 }
 
 // agentRoots 返回用于校验导入站点路径的白名单根目录。

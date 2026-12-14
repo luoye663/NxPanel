@@ -61,6 +61,7 @@ func DefaultNginxTimeouts() NginxTimeouts {
 //
 // Bin 和 ConfPath 在 Detect 后会被更新，因此需要用互斥锁保护。
 type NginxExecutor struct {
+	version       *versionProbe
 	mu            sync.Mutex
 	lifecycleMu   sync.Mutex
 	bin           string
@@ -97,6 +98,7 @@ func (e *CommandOutputLimitError) Unwrap() error { return ErrCommandOutputLimit 
 func (e *NginxExecutor) SetOutputLimits(maxOutput, maxDiagnostic int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.version = nil
 	if maxOutput > 0 {
 		e.outputMax = maxOutput
 	}
@@ -129,6 +131,7 @@ func (e *NginxExecutor) GetConfPath() string {
 func (e *NginxExecutor) Update(bin, confPath string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.version = nil
 	e.bin = bin
 	e.confPath = confPath
 	slog.Info("Nginx 执行器已更新", "bin", bin, "conf_path", confPath)

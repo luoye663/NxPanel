@@ -188,7 +188,7 @@ func (s *Server) initAgentBackedServices(r repos) error {
 	}
 
 	s.siteSvc = sites.NewService(
-		s.db, r.site, r.proxy, r.ssl, r.rewrite,
+		s.db, r.site, r.ssl, r.rewrite,
 		s.opRepo, s.agentClient, s.cfg,
 	)
 	s.proxySvc = proxy.NewService(r.site, r.proxy, r.upstream, r.authAccount, s.opRepo, s.backupRepo, s.agentClient, s.cfg)
