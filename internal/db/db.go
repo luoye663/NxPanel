@@ -12,11 +12,20 @@ import (
 	"embed"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite"
+)
+
+const (
+	defaultBusyTimeoutMS = 5000
+	defaultCacheSizeKB   = -8000
+	minFilePoolConns     = 4
+	maxFilePoolConns     = 8
 )
 
 //go:embed migrations/*.sql
@@ -29,27 +38,33 @@ var migrationsFS embed.FS
 // Open 打开 SQLite 数据库连接并执行初始化配置
 //
 // 参数：
-//   - dsn: SQLite 数据源名称，如 "file:/path/to/panel.db" 或 ":memory:"
+//   - dsn: SQLite 数据源名称，如 "file:/path/to/panel.db"、原始文件路径或 ":memory:"
 //
 // 初始化流程：
-//  1. 打开连接
-//  2. 执行 PRAGMA 配置
-//  3. 返回 *sql.DB 供业务使用
+//  1. 规范化 DSN，确保连接池内每条连接都应用一致的 PRAGMA 与 _txlock=immediate
+//  2. 配置有界且常驻的连接池，避免纯 Go SQLite 驱动反复建连与释放页缓存
+//  3. 测试连接是否可用
 func Open(dsn string) (*sql.DB, error) {
+	normalizedDSN, isMemory, sharedMemory := normalizeDSN(dsn)
 	slog.Info("打开 SQLite 数据库", "dsn", dsn)
 
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", normalizedDSN)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SQLite 失败: %w", err)
 	}
 
-	// 执行 PRAGMA 配置，开启 WAL、外键约束和合理的 busy_timeout。
-	if err := configurePragma(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("配置 PRAGMA 失败: %w", err)
+	if isMemory && !sharedMemory {
+		// 非共享内存库每条连接都是独立空库，必须固定为单连接。
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	} else {
+		maxConns := filePoolConns()
+		db.SetMaxOpenConns(maxConns)
+		db.SetMaxIdleConns(maxConns)
 	}
+	db.SetConnMaxLifetime(0)
 
-	// 测试连接是否可用
+	// 测试连接并触发首条连接的 PRAGMA 校验
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("数据库连接测试失败: %w", err)
@@ -58,26 +73,82 @@ func Open(dsn string) (*sql.DB, error) {
 	return db, nil
 }
 
-// configurePragma 执行 SQLite PRAGMA 配置
-//
-// 配置项：
-//   - journal_mode = WAL        ：写前日志模式，允许读写并发
-//   - busy_timeout = 5000       ：写冲突等待 5 秒
-//   - foreign_keys = ON         ：启用外键约束
-//   - synchronous = NORMAL      ：平衡安全与性能
-func configurePragma(db *sql.DB) error {
-	pragmas := []string{
-		"PRAGMA journal_mode = WAL",
-		"PRAGMA busy_timeout = 5000",
-		"PRAGMA foreign_keys = ON",
-		"PRAGMA synchronous = NORMAL",
+func filePoolConns() int {
+	n := runtime.NumCPU()
+	if n < minFilePoolConns {
+		return minFilePoolConns
 	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			return fmt.Errorf("执行 %q 失败: %w", p, err)
+	if n > maxFilePoolConns {
+		return maxFilePoolConns
+	}
+	return n
+}
+
+func normalizeDSN(raw string) (dsn string, isMemory bool, sharedMemory bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == ":memory:" {
+		return buildMemoryDSN(url.Values{}), true, false
+	}
+
+	if !strings.HasPrefix(trimmed, "file:") {
+		return DSNFromPath(trimmed, defaultBusyTimeoutMS), false, false
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed, strings.Contains(trimmed, ":memory:"), strings.Contains(trimmed, "cache=shared")
+	}
+
+	q := parsed.Query()
+	isMem := parsed.Opaque == ":memory:" || parsed.Path == ":memory:" || strings.EqualFold(q.Get("mode"), "memory")
+	shared := strings.EqualFold(q.Get("cache"), "shared")
+	applyDefaultQueryParams(q, defaultBusyTimeoutMS, !isMem)
+	parsed.RawQuery = q.Encode()
+	return parsed.String(), isMem, shared
+}
+
+func buildMemoryDSN(q url.Values) string {
+	applyDefaultQueryParams(q, defaultBusyTimeoutMS, false)
+	return "file::memory:?" + q.Encode()
+}
+
+func applyDefaultQueryParams(q url.Values, busyTimeout int, isFile bool) {
+	if busyTimeout <= 0 {
+		busyTimeout = defaultBusyTimeoutMS
+	}
+	existing := make(map[string]bool, len(q["_pragma"]))
+	for _, p := range q["_pragma"] {
+		if name := pragmaName(p); name != "" {
+			existing[name] = true
 		}
 	}
-	return nil
+	addPragma := func(name, expr string) {
+		if !existing[name] {
+			q.Add("_pragma", expr)
+			existing[name] = true
+		}
+	}
+
+	if isFile {
+		addPragma("journal_mode", "journal_mode(WAL)")
+		addPragma("synchronous", "synchronous(NORMAL)")
+		addPragma("cache_size", "cache_size("+strconv.Itoa(defaultCacheSizeKB)+")")
+	}
+	addPragma("busy_timeout", "busy_timeout("+strconv.Itoa(busyTimeout)+")")
+	addPragma("foreign_keys", "foreign_keys(1)")
+	addPragma("temp_store", "temp_store(MEMORY)")
+
+	if q.Get("_txlock") == "" {
+		q.Set("_txlock", "immediate")
+	}
+}
+
+func pragmaName(expr string) string {
+	s := strings.TrimSpace(expr)
+	if idx := strings.IndexAny(s, "(="); idx > 0 {
+		s = s[:idx]
+	}
+	return strings.ToLower(strings.TrimSpace(s))
 }
 
 // ============================================================
@@ -236,12 +307,12 @@ func getAppliedVersions(db *sql.DB) (map[int]bool, error) {
 
 // DSNFromPath 根据文件路径生成 SQLite 数据源名称
 func DSNFromPath(dbPath string, busyTimeout int) string {
-	if busyTimeout <= 0 {
-		busyTimeout = 5000
+	q := url.Values{}
+	applyDefaultQueryParams(q, busyTimeout, true)
+	uri := url.URL{
+		Scheme:   "file",
+		Path:     dbPath,
+		RawQuery: q.Encode(),
 	}
-	return "file:" + dbPath +
-		"?_pragma=journal_mode(WAL)" +
-		"&_pragma=busy_timeout(" + strconv.Itoa(busyTimeout) + ")" +
-		"&_pragma=foreign_keys(1)" +
-		"&_pragma=synchronous(NORMAL)"
+	return uri.String()
 }

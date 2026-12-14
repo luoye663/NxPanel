@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +28,7 @@ type SessionService struct {
 	sessionRepo     *repo.SessionRepo
 	adminRepo       *repo.AdminRepo
 	sessionDuration time.Duration
+	mu              sync.RWMutex
 	maxSessions     int
 	bindIP          bool
 	bindUA          bool
@@ -66,22 +68,34 @@ func (s *SessionService) GetSessionDuration() time.Duration {
 }
 
 func (s *SessionService) ReloadSecurityConfig(maxSessions int, bindIP, bindUA bool) {
+	s.mu.Lock()
 	s.maxSessions = maxSessions
 	s.bindIP = bindIP
 	s.bindUA = bindUA
+	s.mu.Unlock()
+}
+
+func (s *SessionService) securityPolicy() (maxSessions int, bindIP, bindUA bool) {
+	s.mu.RLock()
+	maxSessions = s.maxSessions
+	bindIP = s.bindIP
+	bindUA = s.bindUA
+	s.mu.RUnlock()
+	return maxSessions, bindIP, bindUA
 }
 
 func (s *SessionService) CreateSession(userAgent, ip string) (sessionID, csrfToken string, err error) {
 	userAgent = NormalizeSessionUserAgent(userAgent)
 	ip = NormalizeSessionIP(ip)
-	if s.maxSessions > 0 && s.adminRepo != nil {
+	maxSessions, _, _ := s.securityPolicy()
+	if maxSessions > 0 && s.adminRepo != nil {
 		for {
 			count, cerr := s.adminRepo.CountSessions()
 			if cerr != nil {
 				slog.Warn("统计会话数量失败", "error", cerr)
 				break
 			}
-			if count < s.maxSessions {
+			if count < maxSessions {
 				break
 			}
 			if derr := s.adminRepo.DeleteOldestSession(); derr != nil {
@@ -135,11 +149,12 @@ func (s *SessionService) ValidateSession(sessionID, currentIP, currentUA string)
 		return nil, nil
 	}
 
-	if s.bindIP && currentIP != "" && session.IP != currentIP {
+	_, bindIP, bindUA := s.securityPolicy()
+	if bindIP && currentIP != "" && session.IP != currentIP {
 		_ = s.sessionRepo.Delete(sessionID)
 		return nil, ErrSessionMismatch
 	}
-	if s.bindUA && currentUA != "" && session.UserAgent != currentUA {
+	if bindUA && currentUA != "" && session.UserAgent != currentUA {
 		_ = s.sessionRepo.Delete(sessionID)
 		return nil, ErrSessionMismatch
 	}

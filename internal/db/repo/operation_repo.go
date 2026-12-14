@@ -86,9 +86,9 @@ func (r *OperationRepo) UpdateErrorContext(ctx context.Context, id, status, erro
 	return nil
 }
 
-const operationFields = `id, action, target_type, target_id, status,
-			request_id, actor, ip, user_agent,
-			message, error_code, error_message, stderr,
+const operationFields = `id, action, target_type, COALESCE(target_id, ''), status,
+			COALESCE(request_id, ''), COALESCE(actor, ''), COALESCE(ip, ''), COALESCE(user_agent, ''),
+			COALESCE(message, ''), COALESCE(error_code, ''), COALESCE(error_message, ''), COALESCE(stderr, ''),
 			created_at, finished_at`
 
 func scanOperation(row scanner) (*Operation, error) {

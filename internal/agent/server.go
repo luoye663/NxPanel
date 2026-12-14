@@ -22,6 +22,7 @@ import (
 
 type Server struct {
 	cfg                *app.Config
+	cfgMu              sync.RWMutex
 	router             *chi.Mux
 	policy             *PathPolicy
 	executor           *NginxExecutor
@@ -81,20 +82,39 @@ func (s *Server) StartRuntime() {
 	go s.cleanupBackups()
 }
 
+func (s *Server) getPolicy() *PathPolicy {
+	s.cfgMu.RLock()
+	p := s.policy
+	s.cfgMu.RUnlock()
+	return p
+}
+
 func (s *Server) cleanupBackups() {
+	s.cfgMu.RLock()
+	panelDir := s.cfg.Nginx.PanelDir
+	maxCount := s.cfg.Nginx.BackupMaxCount
+	maxAge := s.cfg.Nginx.BackupMaxAge
+	taskLogDir := s.cfg.TaskLogDir()
+	s.cfgMu.RUnlock()
 	cleanupOldBackupsWithLog(
-		s.cfg.Nginx.PanelDir+"/backups",
-		s.cfg.Nginx.BackupMaxCount,
-		app.ParseDurationOrDefault(s.cfg.Nginx.BackupMaxAge, 168*time.Hour),
-		s.cfg.TaskLogDir(),
+		panelDir+"/backups",
+		maxCount,
+		app.ParseDurationOrDefault(maxAge, 168*time.Hour),
+		taskLogDir,
 	)
 }
 
 func (s *Server) ReloadConfig() error {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	if s.cfg.ConfigFile == "" {
 		return nil
 	}
-	return s.cfg.ReloadFromDisk()
+	if err := s.cfg.ReloadFromDisk(); err != nil {
+		return err
+	}
+	s.policy = NewPathPolicyFromConfig(s.cfg)
+	return nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -102,18 +122,25 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) SetPolicyForTest(policy *PathPolicy) {
+	s.cfgMu.Lock()
 	s.policy = policy
+	s.cfgMu.Unlock()
 }
 
 func (s *Server) AutoDetectIfNeeded() {
-	if s.cfg.Nginx.Bin == "" || s.cfg.Nginx.ConfPath != "" {
+	s.cfgMu.RLock()
+	bin := s.cfg.Nginx.Bin
+	confPath := s.cfg.Nginx.ConfPath
+	detectTimeout := s.cfg.Nginx.DetectTimeout
+	s.cfgMu.RUnlock()
+	if bin == "" || confPath != "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), app.ParseDurationOrDefault(s.cfg.Nginx.DetectTimeout, 10*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), app.ParseDurationOrDefault(detectTimeout, 10*time.Second))
 	defer cancel()
-	result, err := s.executor.Detect(ctx, s.cfg.Nginx.Bin)
+	result, err := s.executor.Detect(ctx, bin)
 	if err != nil {
-		slog.Warn("自动检测 Nginx 配置路径失败", "bin", s.cfg.Nginx.Bin, "error", err)
+		slog.Warn("自动检测 Nginx 配置路径失败", "bin", bin, "error", err)
 		return
 	}
 	if result.ConfPath != "" {
@@ -127,6 +154,12 @@ func (s *Server) PersistConfig() {
 }
 
 func (s *Server) persistConfig() {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.persistConfigLocked()
+}
+
+func (s *Server) persistConfigLocked() {
 	s.cfg.Nginx.Bin = s.executor.GetBin()
 	s.cfg.Nginx.ConfPath = s.executor.GetConfPath()
 	s.policy = NewPathPolicyFromConfig(s.cfg)

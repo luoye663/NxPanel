@@ -34,16 +34,17 @@ func NewACMERepo(db *sql.DB) *ACMERepo {
 	return &ACMERepo{db: db}
 }
 
+const acmeOrderFields = `id, site_id, domains_json, challenge_type, email,
+			status, COALESCE(certificate_id, ''),
+			COALESCE(error_type, ''), COALESCE(error_detail, ''),
+			COALESCE(verification_url, ''), COALESCE(verification_content, ''),
+			COALESCE(log_text, ''), auto_renew, last_renewed_at,
+			created_at, updated_at, expires_at`
+
 func (r *ACMERepo) GetOrderByID(id string) (*ACMEOrder, error) {
 	o := &ACMEOrder{}
 	err := r.db.QueryRow(
-		`SELECT id, site_id, domains_json, challenge_type, email,
-			status, certificate_id,
-			error_type, error_detail,
-			verification_url, verification_content,
-			log_text, auto_renew, last_renewed_at,
-			created_at, updated_at, expires_at
-		FROM acme_orders WHERE id = ?`, id,
+		`SELECT `+acmeOrderFields+` FROM acme_orders WHERE id = ?`, id,
 	).Scan(
 		&o.ID, &o.SiteID, &o.DomainsJSON, &o.ChallengeType, &o.Email,
 		&o.Status, &o.CertificateID,
@@ -63,13 +64,7 @@ func (r *ACMERepo) GetOrderByID(id string) (*ACMEOrder, error) {
 
 func (r *ACMERepo) ListOrdersBySiteID(siteID string) ([]*ACMEOrder, error) {
 	rows, err := r.db.Query(
-		`SELECT id, site_id, domains_json, challenge_type, email,
-			status, certificate_id,
-			error_type, error_detail,
-			verification_url, verification_content,
-			log_text, auto_renew, last_renewed_at,
-			created_at, updated_at, expires_at
-		FROM acme_orders WHERE site_id = ? ORDER BY created_at DESC`, siteID,
+		`SELECT `+acmeOrderFields+` FROM acme_orders WHERE site_id = ? ORDER BY created_at DESC`, siteID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("查询站点 ACME 订单失败: %w", err)
@@ -96,12 +91,7 @@ func (r *ACMERepo) ListOrdersBySiteID(siteID string) ([]*ACMEOrder, error) {
 
 func (r *ACMERepo) ListExpiringOrders(beforeDate string) ([]*ACMEOrder, error) {
 	rows, err := r.db.Query(
-		`SELECT id, site_id, domains_json, challenge_type, email,
-			status, COALESCE(certificate_id, ''),
-			COALESCE(error_type, ''), COALESCE(error_detail, ''),
-			COALESCE(verification_url, ''), COALESCE(verification_content, ''),
-			COALESCE(log_text, ''), auto_renew, last_renewed_at,
-			created_at, updated_at, expires_at
+		`SELECT ` + acmeOrderFields + `
 		FROM acme_orders
 		WHERE status = 'success' AND COALESCE(error_type, '') = ''
 		ORDER BY created_at DESC, rowid DESC`,

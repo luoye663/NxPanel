@@ -14,8 +14,8 @@ func NewCertificateRepo(db *sql.DB) *CertificateRepo {
 	return &CertificateRepo{db: db}
 }
 
-const certificateSelect = `SELECT id, name, domains_json, issuer, subject,
-			not_before, not_after, cert_sha256, key_sha256,
+const certificateSelect = `SELECT id, name, domains_json, COALESCE(issuer, ''), COALESCE(subject, ''),
+			not_before, not_after, COALESCE(cert_sha256, ''), COALESCE(key_sha256, ''),
 			cert_path, key_path,
 			created_at, updated_at, source
 		FROM certificates`

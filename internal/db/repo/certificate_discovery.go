@@ -23,7 +23,7 @@ type CertificateAssociation struct {
 
 func (r *CertificateRepo) GetSiteAssociation(ctx context.Context, siteID string) (*CertificateAssociation, error) {
 	var a CertificateAssociation
-	err := r.db.QueryRowContext(ctx, `SELECT cs.certificate_id,cs.config_path,cs.file_hash,cs.server_hash,cs.cert_path,cs.key_path,c.cert_sha256
+	err := r.db.QueryRowContext(ctx, `SELECT cs.certificate_id,cs.config_path,cs.file_hash,cs.server_hash,cs.cert_path,cs.key_path,COALESCE(c.cert_sha256,'')
 		FROM certificate_sites cs JOIN certificates c ON c.id=cs.certificate_id WHERE cs.site_id=?`, siteID).
 		Scan(&a.CertificateID, &a.ConfigPath, &a.FileHash, &a.ServerHash, &a.CertPath, &a.KeyPath, &a.CertSHA256)
 	if err == sql.ErrNoRows {

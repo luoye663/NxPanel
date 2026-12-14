@@ -77,7 +77,7 @@ func (s *Server) handleLogTail(w http.ResponseWriter, r *http.Request) {
 	req.MaxBytes = s.clampReadBytes(req.MaxBytes, 4*1024*1024)
 
 	// 安全校验：路径必须在允许范围内
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
@@ -111,7 +111,7 @@ func (s *Server) handleLogTruncate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 安全校验
-	if _, err := s.policy.Validate(req.Path); err != nil {
+	if _, err := s.getPolicy().Validate(req.Path); err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}
@@ -150,7 +150,7 @@ func (s *Server) handleLogDownload(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "path 不能为空")
 		return
 	}
-	path, err := s.policy.Validate(path)
+	path, err := s.getPolicy().Validate(path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
@@ -205,7 +205,7 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "path 不能为空")
 		return
 	}
-	if _, err := s.policy.Validate(req.Path); err != nil {
+	if _, err := s.getPolicy().Validate(req.Path); err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}
@@ -223,7 +223,7 @@ func (s *Server) handleRotatedLogList(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
 		return
 	}
-	items, err := listRotatedLogs(req.BasePath, s.policy)
+	items, err := listRotatedLogs(req.BasePath, s.getPolicy())
 	if err != nil {
 		writeAgentError(w, http.StatusBadRequest, err.Error())
 		return
@@ -237,7 +237,7 @@ func (s *Server) handleRotatedLogTail(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
 		return
 	}
-	path, err := resolveRotatedLogPath(req.BasePath, req.Name, s.policy)
+	path, err := resolveRotatedLogPath(req.BasePath, req.Name, s.getPolicy())
 	if err != nil {
 		writeAgentError(w, http.StatusBadRequest, err.Error())
 		return
@@ -257,7 +257,7 @@ func (s *Server) handleRotatedLogRemove(w http.ResponseWriter, r *http.Request) 
 		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
 		return
 	}
-	path, err := resolveRotatedLogPath(req.BasePath, req.Name, s.policy)
+	path, err := resolveRotatedLogPath(req.BasePath, req.Name, s.getPolicy())
 	if err != nil {
 		writeAgentError(w, http.StatusBadRequest, err.Error())
 		return

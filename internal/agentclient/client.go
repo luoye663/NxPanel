@@ -35,14 +35,16 @@ const (
 	accessAnalysisMaxResponseBytes = int64(128 * 1024 * 1024)
 	accessAnalysisResponseBase     = int64(1024 * 1024)
 	agentErrorBodyMaxBytes         = int64(64 * 1024)
+	defaultLongRPCTimeout          = 30 * time.Minute
 )
 
 // Client 是 agent 的 HTTP 客户端
 type Client struct {
-	socketPath string       // Unix Socket 路径
-	token      string       // agent 认证 token
-	httpClient *http.Client // HTTP 客户端（使用 Unix Socket 传输）
-	closeOnce  sync.Once
+	socketPath     string        // Unix Socket 路径
+	token          string        // agent 认证 token
+	defaultTimeout time.Duration // 常规控制类 RPC 默认超时
+	httpClient     *http.Client  // HTTP 客户端（Timeout=0，由各 RPC context 控制，避免截断流式下载）
+	closeOnce      sync.Once
 }
 
 // CloseIdleConnections closes pooled Unix socket connections. It is safe to call repeatedly.
@@ -80,13 +82,34 @@ func (e *HTTPError) Error() string {
 func New(socketPath, token string, clientTimeout, dialTimeout, idleConnTimeout time.Duration) *Client {
 	transport := newUnixSocketTransport(socketPath, dialTimeout, idleConnTimeout)
 	return &Client{
-		socketPath: socketPath,
-		token:      token,
+		socketPath:     socketPath,
+		token:          token,
+		defaultTimeout: clientTimeout,
 		httpClient: &http.Client{
 			Transport: transport,
-			Timeout:   clientTimeout,
 		},
 	}
+}
+
+func (c *Client) withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.defaultTimeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, c.defaultTimeout)
+}
+
+func (c *Client) withLongTimeout(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	timeout := fallback
+	if c.defaultTimeout > timeout {
+		timeout = c.defaultTimeout
+	}
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 // NewWithDefaults 创建使用默认超时的 agent 客户端（测试用）
@@ -197,7 +220,9 @@ func (c *Client) postAccessAnalysisScan(ctx context.Context, in *accessanalysis.
 	if err != nil {
 		return nil, fmt.Errorf("序列化请求体失败: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/internal/v1/logs/access-analysis/scan", bytes.NewReader(body))
+	reqCtx, cancel := c.withLongTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://unix/internal/v1/logs/access-analysis/scan", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
@@ -325,7 +350,7 @@ func (c *Client) LogDownload(ctx context.Context, path string) (*http.Response, 
 }
 
 func (c *Client) SiteBackupCreate(ctx context.Context, req *SiteBackupCreateRequest) (*SiteBackupCreateResponse, error) {
-	return postResult[SiteBackupCreateResponse](ctx, c, "/internal/v1/backups/site/create", req, "站点备份创建", "解析站点备份创建响应失败")
+	return postResultWithTimeout[SiteBackupCreateResponse](ctx, c, defaultLongRPCTimeout, "/internal/v1/backups/site/create", req, "站点备份创建", "解析站点备份创建响应失败")
 }
 
 func (c *Client) SiteBackupDownload(ctx context.Context, path string) (*http.Response, error) {
@@ -333,7 +358,7 @@ func (c *Client) SiteBackupDownload(ctx context.Context, path string) (*http.Res
 }
 
 func (c *Client) SiteBackupRestore(ctx context.Context, req *SiteBackupRestoreRequest) error {
-	return c.postCommand(ctx, "/internal/v1/backups/site/restore", req, "站点备份恢复")
+	return c.postCommandWithTimeout(ctx, defaultLongRPCTimeout, "/internal/v1/backups/site/restore", req, "站点备份恢复")
 }
 
 func (c *Client) SiteBackupRemove(ctx context.Context, path string) error {
@@ -409,7 +434,7 @@ func (c *Client) FilesMove(ctx context.Context, source, dest string) error {
 // POST /internal/v1/files/copy
 func (c *Client) FilesCopy(ctx context.Context, paths []string, destDir string) error {
 	req := FilesCopyRequest{Paths: paths, DestDir: destDir}
-	return c.postCommand(ctx, "/internal/v1/files/copy", req, "复制文件")
+	return c.postCommandWithTimeout(ctx, defaultLongRPCTimeout, "/internal/v1/files/copy", req, "复制文件")
 }
 
 // FilesDownload 下载文件（流式），返回 HTTP 响应体
@@ -438,7 +463,7 @@ func (c *Client) FilesArchive(ctx context.Context, paths []string) (*http.Respon
 	}
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, agentErrorBodyMaxBytes))
 		return nil, fmt.Errorf("agent 打包返回 HTTP %d: %s", resp.StatusCode, string(body))
 	}
 	return resp, nil
@@ -474,7 +499,13 @@ func (c *Client) FilesUploadStream(ctx context.Context, path string, content io.
 		err = multipartWriter.Close()
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/internal/v1/files/upload", pipeReader)
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://unix/internal/v1/files/upload", pipeReader)
 	if err != nil {
 		_ = pipeReader.Close()
 		return fmt.Errorf("创建流式上传请求失败: %w", err)
@@ -482,8 +513,7 @@ func (c *Client) FilesUploadStream(ctx context.Context, path string, content io.
 	defer pipeReader.Close()
 	req.Header.Set("Content-Type", multipartWriter.FormDataContentType())
 	req.Header.Set("X-NxPanel-Agent-Token", c.token)
-	client := &http.Client{Transport: c.httpClient.Transport, Timeout: timeout}
-	resp, err := client.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		_ = pipeReader.CloseWithError(err)
 		return fmt.Errorf("流式上传请求失败: %w", err)
@@ -520,26 +550,27 @@ func (c *Client) FilesUploadWithTimeout(ctx context.Context, path, contentBase64
 		return fmt.Errorf("序列化上传请求失败: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/internal/v1/files/upload", bytes.NewReader(body))
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://unix/internal/v1/files/upload", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("创建上传请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-NxPanel-Agent-Token", c.token)
 
-	client := &http.Client{
-		Transport: c.httpClient.Transport,
-		Timeout:   timeout,
-	}
-
-	respHTTP, err := client.Do(req)
+	respHTTP, err := c.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("上传文件请求失败: %w", err)
 	}
 	defer respHTTP.Body.Close()
 
 	if respHTTP.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(respHTTP.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(respHTTP.Body, agentErrorBodyMaxBytes))
 		return fmt.Errorf("上传文件失败: HTTP %d: %s", respHTTP.StatusCode, string(respBody))
 	}
 
@@ -573,7 +604,7 @@ func (c *Client) FilesChown(ctx context.Context, path, owner, group string, recu
 // POST /internal/v1/files/compress
 func (c *Client) FilesCompress(ctx context.Context, paths []string, outputPath, format string) error {
 	req := FilesCompressRequest{Paths: paths, OutputPath: outputPath, Format: format}
-	return c.postCommand(ctx, "/internal/v1/files/compress", req, "压缩")
+	return c.postCommandWithTimeout(ctx, defaultLongRPCTimeout, "/internal/v1/files/compress", req, "压缩")
 }
 
 // FilesExtract 解压缩存档到目录
@@ -581,7 +612,7 @@ func (c *Client) FilesCompress(ctx context.Context, paths []string, outputPath, 
 // POST /internal/v1/files/extract
 func (c *Client) FilesExtract(ctx context.Context, archivePath, destDir string) error {
 	req := FilesExtractRequest{ArchivePath: archivePath, DestDir: destDir}
-	return c.postCommand(ctx, "/internal/v1/files/extract", req, "解压")
+	return c.postCommandWithTimeout(ctx, defaultLongRPCTimeout, "/internal/v1/files/extract", req, "解压")
 }
 
 // NginxDump 调用 agent 执行 nginx -T（用于旧站扫描）
@@ -682,12 +713,41 @@ func postResult[T any](ctx context.Context, c *Client, path string, in any, oper
 	return decodeResult[T](resp.Data, decodeFailure)
 }
 
+func postResultWithTimeout[T any](ctx context.Context, c *Client, fallbackTimeout time.Duration, path string, in any, operation, decodeFailure string) (*T, error) {
+	reqCtx, cancel := c.withLongTimeout(ctx, fallbackTimeout)
+	defer cancel()
+	var resp rpcResponse
+	if err := c.postJSONRaw(reqCtx, path, in, &resp); err != nil {
+		return nil, fmt.Errorf("%s请求失败: %w", operation, err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("%s失败: %s", operation, resp.Error)
+	}
+	return decodeResult[T](resp.Data, decodeFailure)
+}
+
 func (c *Client) postCommand(ctx context.Context, path string, in any, operation string) error {
 	var resp struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
 	if err := c.postJSON(ctx, path, in, &resp); err != nil {
+		return fmt.Errorf("%s请求失败: %w", operation, err)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s失败: %s", operation, resp.Error)
+	}
+	return nil
+}
+
+func (c *Client) postCommandWithTimeout(ctx context.Context, fallbackTimeout time.Duration, path string, in any, operation string) error {
+	reqCtx, cancel := c.withLongTimeout(ctx, fallbackTimeout)
+	defer cancel()
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.postJSONRaw(reqCtx, path, in, &resp); err != nil {
 		return fmt.Errorf("%s请求失败: %w", operation, err)
 	}
 	if !resp.OK {
@@ -717,8 +777,14 @@ func (c *Client) download(ctx context.Context, endpoint, path, operation string)
 	return resp, nil
 }
 
-// postJSON 发送 JSON POST 请求
+// postJSON 发送 JSON POST 请求（应用默认控制 RPC 超时）
 func (c *Client) postJSON(ctx context.Context, path string, in any, out any) error {
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	return c.postJSONRaw(reqCtx, path, in, out)
+}
+
+func (c *Client) postJSONRaw(ctx context.Context, path string, in any, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return fmt.Errorf("序列化请求体失败: %w", err)
@@ -738,7 +804,7 @@ func (c *Client) postJSON(ctx context.Context, path string, in any, out any) err
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, agentErrorBodyMaxBytes))
 		var agentResp AgentResponse
 		if json.Unmarshal(respBody, &agentResp) == nil && agentResp.Error != "" {
 			switch path {
@@ -755,7 +821,9 @@ func (c *Client) postJSON(ctx context.Context, path string, in any, out any) err
 
 // get 发送 GET 请求
 func (c *Client) get(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix"+path, nil)
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://unix"+path, nil)
 	if err != nil {
 		return fmt.Errorf("创建请求失败: %w", err)
 	}

@@ -13,7 +13,7 @@ func (s *Server) rejectMaintenancePaths(paths ...string) error {
 		if path == "" {
 			continue
 		}
-		validated, err := s.policy.Validate(path)
+		validated, err := s.getPolicy().Validate(path)
 		if err != nil {
 			return err
 		}

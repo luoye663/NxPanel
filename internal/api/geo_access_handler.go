@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -80,22 +82,84 @@ func (s *Server) handleGeoIPMigrate(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, r, result, err)
 }
 
+const (
+	maxGeoIPUploadBytes  = int64(64 * 1024 * 1024)
+	maxGeoIPRequestBytes = maxGeoIPUploadBytes + 1024*1024
+)
+
 func (s *Server) handleGeoIPDatabaseUpload(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 65*1024*1024)
-	if err := r.ParseMultipartForm(65 * 1024 * 1024); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxGeoIPRequestBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
 		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "上传内容无效", nil)
 		return
 	}
-	file, _, err := r.FormFile("database")
-	if err != nil {
+
+	var tmp *os.File
+	cleanup := func() {
+		if tmp != nil {
+			name := tmp.Name()
+			_ = tmp.Close()
+			_ = os.Remove(name)
+			tmp = nil
+		}
+	}
+	defer cleanup()
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				WriteError(w, r, http.StatusRequestEntityTooLarge, app.ErrValidationFailed, "GeoIP 数据库超过 64 MiB", nil)
+				return
+			}
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "上传内容无效", nil)
+			return
+		}
+		if part.FormName() != "database" || tmp != nil {
+			_ = part.Close()
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "上传内容无效", nil)
+			return
+		}
+		file, err := os.CreateTemp("", "nxpanel-geoip-upload-*")
+		if err != nil {
+			_ = part.Close()
+			WriteError(w, r, http.StatusInternalServerError, app.ErrInternalError, "创建上传临时文件失败", nil)
+			return
+		}
+		tmp = file
+		written, copyErr := io.Copy(tmp, io.LimitReader(part, maxGeoIPUploadBytes+1))
+		_ = part.Close()
+		if copyErr != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(copyErr, &maxBytesErr) {
+				WriteError(w, r, http.StatusRequestEntityTooLarge, app.ErrValidationFailed, "GeoIP 数据库超过 64 MiB", nil)
+				return
+			}
+			WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "上传内容无效", nil)
+			return
+		}
+		if written > maxGeoIPUploadBytes {
+			WriteError(w, r, http.StatusRequestEntityTooLarge, app.ErrValidationFailed, "GeoIP 数据库超过 64 MiB", nil)
+			return
+		}
+	}
+	if tmp == nil {
 		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "请选择 MMDB 文件", nil)
 		return
 	}
-	defer file.Close()
-	result, err := s.geoAccessSvc.InstallDatabase(r.Context(), io.LimitReader(file, 65*1024*1024), middleware.GetRequestID(r.Context()))
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, app.ErrInternalError, "读取上传临时文件失败", nil)
+		return
+	}
+	result, err := s.geoAccessSvc.InstallDatabase(r.Context(), io.LimitReader(tmp, maxGeoIPUploadBytes), middleware.GetRequestID(r.Context()))
 	writeResult(w, r, result, err)
 }
 func geoSiteID(r *http.Request) string { return strings.TrimSpace(chi.URLParam(r, "site_id")) }

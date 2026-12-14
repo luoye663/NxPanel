@@ -141,11 +141,11 @@ func (s *Server) handleTransactionApply(w http.ResponseWriter, r *http.Request) 
 	if req.PreserveBackup {
 		backupBase = s.cfg.Nginx.PanelDir + "/geo-access/migration-backups"
 	}
-	if _, err := s.policy.Validate(backupBase); err != nil {
+	if _, err := s.getPolicy().Validate(backupBase); err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "事务备份目录不可用")
 		return
 	}
-	tx, err := NewTransaction(req.OperationID, backupBase, s.policy,
+	tx, err := NewTransaction(req.OperationID, backupBase, s.getPolicy(),
 		s.cfg.Nginx.WebUser, s.cfg.Nginx.WebGroup)
 	if err != nil {
 		slog.Error("创建文件事务失败", "operation_id", req.OperationID, "error", err)

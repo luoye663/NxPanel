@@ -2,10 +2,12 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -418,6 +420,43 @@ func (s *Server) recordFileOperation(r *http.Request, action, detail string) {
 	_ = s.opRepo.Create(op)
 }
 
+const streamChunkWriteTimeout = 30 * time.Second
+
+type rollingDeadlineWriter struct {
+	w          http.ResponseWriter
+	controller *http.ResponseController
+	timeout    time.Duration
+}
+
+func newRollingDeadlineWriter(w http.ResponseWriter, timeout time.Duration) *rollingDeadlineWriter {
+	if timeout <= 0 {
+		timeout = streamChunkWriteTimeout
+	}
+	return &rollingDeadlineWriter{
+		w:          w,
+		controller: http.NewResponseController(w),
+		timeout:    timeout,
+	}
+}
+
+func (rw *rollingDeadlineWriter) refresh() error {
+	if err := rw.controller.SetWriteDeadline(time.Now().Add(rw.timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+func (rw *rollingDeadlineWriter) Write(p []byte) (int, error) {
+	if err := rw.refresh(); err != nil {
+		return 0, err
+	}
+	return rw.w.Write(p)
+}
+
+func (rw *rollingDeadlineWriter) clearDeadline() {
+	_ = rw.controller.SetWriteDeadline(time.Time{})
+}
+
 func streamFileResponse(w http.ResponseWriter, resp *http.Response) {
 	defer resp.Body.Close()
 	for _, h := range []string{"Content-Type", "Content-Disposition", "Content-Length"} {
@@ -425,6 +464,9 @@ func streamFileResponse(w http.ResponseWriter, resp *http.Response) {
 			w.Header().Set(h, v)
 		}
 	}
+	dst := newRollingDeadlineWriter(w, streamChunkWriteTimeout)
+	defer dst.clearDeadline()
+	_ = dst.refresh()
 	w.WriteHeader(http.StatusOK)
-	io.Copy(w, resp.Body)
+	_, _ = io.Copy(dst, resp.Body)
 }

@@ -2,9 +2,12 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -479,5 +482,92 @@ func TestDSNFromPath(t *testing.T) {
 	}
 	if dsn[:5] != "file:" {
 		t.Errorf("DSN 应以 file: 开头，实际: %s", dsn)
+	}
+	if !strings.Contains(dsn, "_txlock=immediate") {
+		t.Errorf("DSN 应包含 _txlock=immediate，实际: %s", dsn)
+	}
+	if !strings.Contains(dsn, "temp_store") {
+		t.Errorf("DSN 应包含 temp_store PRAGMA，实际: %s", dsn)
+	}
+}
+
+func TestOpenFileAppliesPragmasToAllPooledConnectionsAndSerializesImmediateTx(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "pool#1?test.db")
+	database, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("打开文件数据库失败: %v", err)
+	}
+	defer database.Close()
+
+	if err := RunMigrations(database); err != nil {
+		t.Fatalf("运行迁移失败: %v", err)
+	}
+
+	// 同时持有多个连接，验证连接池中每条连接都生效了外键、busy_timeout、WAL 与 MEMORY temp_store。
+	conns := make([]*sql.Conn, 0, 3)
+	for i := 0; i < 3; i++ {
+		c, err := database.Conn(context.Background())
+		if err != nil {
+			t.Fatalf("获取第 %d 条连接失败: %v", i, err)
+		}
+		conns = append(conns, c)
+	}
+	for i, c := range conns {
+		var fk, busy, tempStore int
+		var journal string
+		if err := c.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&fk); err != nil {
+			t.Fatalf("conn[%d] foreign_keys: %v", i, err)
+		}
+		if err := c.QueryRowContext(context.Background(), "PRAGMA busy_timeout").Scan(&busy); err != nil {
+			t.Fatalf("conn[%d] busy_timeout: %v", i, err)
+		}
+		if err := c.QueryRowContext(context.Background(), "PRAGMA temp_store").Scan(&tempStore); err != nil {
+			t.Fatalf("conn[%d] temp_store: %v", i, err)
+		}
+		if err := c.QueryRowContext(context.Background(), "PRAGMA journal_mode").Scan(&journal); err != nil {
+			t.Fatalf("conn[%d] journal_mode: %v", i, err)
+		}
+		if fk != 1 || busy != defaultBusyTimeoutMS || tempStore != 2 || strings.ToLower(journal) != "wal" {
+			t.Errorf("conn[%d] pragma 异常: fk=%d busy=%d temp_store=%d journal=%s", i, fk, busy, tempStore, journal)
+		}
+		_ = c.Close()
+	}
+
+	// 并发执行先读后写事务，验证 _txlock=immediate 不会触发锁升级 SQLITE_BUSY。
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				tx, err := database.BeginTx(context.Background(), nil)
+				if err != nil {
+					errs <- err
+					return
+				}
+				var n int
+				if err := tx.QueryRow("SELECT COUNT(*) FROM settings").Scan(&n); err != nil {
+					_ = tx.Rollback()
+					errs <- err
+					return
+				}
+				if _, err := tx.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+					"k", string(rune('a'+idx))); err != nil {
+					_ = tx.Rollback()
+					errs <- err
+					return
+				}
+				if err := tx.Commit(); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("并发先读后写事务失败（疑似未生效 _txlock=immediate）: %v", err)
 	}
 }

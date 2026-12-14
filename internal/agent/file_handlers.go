@@ -93,7 +93,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -140,7 +140,7 @@ func (s *Server) handleFilesRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -186,7 +186,7 @@ func (s *Server) handleFilesWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -237,7 +237,7 @@ func (s *Server) handleFilesRemove(w http.ResponseWriter, r *http.Request) {
 
 	var removed int
 	for _, p := range req.Paths {
-		path, err := s.policy.Validate(p)
+		path, err := s.getPolicy().Validate(p)
 		if err != nil {
 			slog.Warn("删除路径不在白名单内，跳过", "path", p)
 			continue
@@ -265,7 +265,7 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.Path)()
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -293,13 +293,13 @@ func (s *Server) handleFilesMove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.Source, req.Destination)()
-	source, err := s.policy.Validate(req.Source)
+	source, err := s.getPolicy().Validate(req.Source)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "源路径不在白名单内: "+err.Error())
 		return
 	}
 
-	dest, err := s.policy.Validate(req.Destination)
+	dest, err := s.getPolicy().Validate(req.Destination)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "目标路径不在白名单内: "+err.Error())
 		return
@@ -332,7 +332,7 @@ func (s *Server) handleFilesCopy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.DestDir)()
-	destDir, err := s.policy.Validate(req.DestDir)
+	destDir, err := s.getPolicy().Validate(req.DestDir)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "目标路径不在白名单内: "+err.Error())
 		return
@@ -345,7 +345,7 @@ func (s *Server) handleFilesCopy(w http.ResponseWriter, r *http.Request) {
 
 	var copied int
 	for _, p := range req.Paths {
-		srcPath, err := s.policy.Validate(p)
+		srcPath, err := s.getPolicy().Validate(p)
 		if err != nil {
 			slog.Warn("复制源路径不在白名单内，跳过", "path", p, "error", err)
 			continue
@@ -460,7 +460,7 @@ func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := s.policy.Validate(rawPath)
+	path, err := s.getPolicy().Validate(rawPath)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -576,7 +576,7 @@ func (s *Server) handleFilesArchive(w http.ResponseWriter, r *http.Request) {
 		if p == "" {
 			continue
 		}
-		cleaned, err := s.policy.Validate(p)
+		cleaned, err := s.getPolicy().Validate(p)
 		if err != nil {
 			slog.Warn("打包路径不在白名单内，跳过", "path", p)
 			continue
@@ -636,7 +636,7 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	defer s.lockNginxFileMutation(file.Path)()
-	path, err := s.policy.Validate(file.Path)
+	path, err := s.getPolicy().Validate(file.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -675,7 +675,7 @@ func (s *Server) handleFilesChmod(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.Path)()
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -755,7 +755,7 @@ func (s *Server) handleFilesChown(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.Path)()
-	path, err := s.policy.Validate(req.Path)
+	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+err.Error())
 		return
@@ -823,7 +823,7 @@ func (s *Server) handleFilesCompress(w http.ResponseWriter, r *http.Request) {
 
 	var validPaths []string
 	for _, p := range req.Paths {
-		cleaned, err := s.policy.Validate(p)
+		cleaned, err := s.getPolicy().Validate(p)
 		if err != nil {
 			writeAgentError(w, http.StatusForbidden, "路径不在白名单内: "+p)
 			return
@@ -832,7 +832,7 @@ func (s *Server) handleFilesCompress(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.OutputPath)()
-	outputPath, err := s.policy.Validate(req.OutputPath)
+	outputPath, err := s.getPolicy().Validate(req.OutputPath)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "输出路径不在白名单内: "+err.Error())
 		return
@@ -899,13 +899,13 @@ func (s *Server) handleFilesExtract(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer s.lockNginxFileMutation(req.DestDir)()
-	archivePath, err := s.policy.Validate(req.ArchivePath)
+	archivePath, err := s.getPolicy().Validate(req.ArchivePath)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "压缩包路径不在白名单内: "+err.Error())
 		return
 	}
 
-	destDir, err := s.policy.Validate(req.DestDir)
+	destDir, err := s.getPolicy().Validate(req.DestDir)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "目标目录不在白名单内: "+err.Error())
 		return
@@ -920,11 +920,11 @@ func (s *Server) handleFilesExtract(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	switch ext {
 	case ".zip":
-		err = extractZipWithLimits(ctx, s.policy, archivePath, destDir, s.archiveLimits())
+		err = extractZipWithLimits(ctx, s.getPolicy(), archivePath, destDir, s.archiveLimits())
 	case ".tar":
-		err = extractTarWithLimits(ctx, s.policy, archivePath, destDir, false, s.archiveLimits())
+		err = extractTarWithLimits(ctx, s.getPolicy(), archivePath, destDir, false, s.archiveLimits())
 	case ".gz", ".tgz":
-		err = extractTarWithLimits(ctx, s.policy, archivePath, destDir, true, s.archiveLimits())
+		err = extractTarWithLimits(ctx, s.getPolicy(), archivePath, destDir, true, s.archiveLimits())
 	default:
 		writeAgentError(w, http.StatusBadRequest, "不支持的压缩格式，仅支持 zip / tar / tar.gz")
 		return
@@ -986,7 +986,7 @@ func safeExtractTarget(policy *PathPolicy, destDir, entryName string) (string, e
 // ============================================================
 
 func (s *Server) handleFilesRoots(w http.ResponseWriter, r *http.Request) {
-	roots := s.policy.Roots()
+	roots := s.getPolicy().Roots()
 	writeAgentOK(w, map[string]any{"roots": roots})
 }
 
@@ -1007,21 +1007,25 @@ func isWebRoot(path string, prefixes []string) bool {
 // applyWebOwner 将文件/目录的所有者设置为 web_user/web_group
 // 只在路径属于 web 根目录时执行
 func (s *Server) applyWebOwner(path string) {
+	s.cfgMu.RLock()
 	prefixes := s.cfg.Nginx.AllowedRootPrefixes
+	webUser := s.cfg.Nginx.WebUser
+	webGroup := s.cfg.Nginx.WebGroup
+	s.cfgMu.RUnlock()
 	if len(prefixes) == 0 {
 		prefixes = []string{"/www/wwwroot", "/var/www"}
 	}
-	if s.cfg.Nginx.WebUser == "" || !isWebRoot(path, prefixes) {
+	if webUser == "" || !isWebRoot(path, prefixes) {
 		return
 	}
-	uid, err := resolveUser(s.cfg.Nginx.WebUser)
+	uid, err := resolveUser(webUser)
 	if err != nil {
-		slog.Warn("web_user 解析失败，跳过 chown", "user", s.cfg.Nginx.WebUser, "error", err)
+		slog.Warn("web_user 解析失败，跳过 chown", "user", webUser, "error", err)
 		return
 	}
-	group := s.cfg.Nginx.WebGroup
+	group := webGroup
 	if group == "" {
-		group = s.cfg.Nginx.WebUser
+		group = webUser
 	}
 	gid, err := resolveGroup(group)
 	if err != nil {
