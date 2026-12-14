@@ -96,33 +96,7 @@ func (r *SSLRepo) Delete(siteID string) error {
 }
 
 func (r *SSLRepo) EnabledBySiteIDs(siteIDs []string) (map[string]bool, error) {
-	result := make(map[string]bool, len(siteIDs))
-	if len(siteIDs) == 0 {
-		return result, nil
-	}
-	placeholders := ""
-	args := make([]interface{}, len(siteIDs))
-	for i, id := range siteIDs {
-		if i > 0 {
-			placeholders += ","
-		}
-		placeholders += "?"
-		args[i] = id
-	}
-	query := "SELECT site_id FROM site_ssl WHERE enabled = 1 AND site_id IN (" + placeholders + ")"
-	rows, err := r.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("批量查询 SSL 启用状态失败: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var siteID string
-		if err := rows.Scan(&siteID); err != nil {
-			return nil, fmt.Errorf("扫描 SSL 启用状态失败: %w", err)
-		}
-		result[siteID] = true
-	}
-	return result, nil
+	return enabledSites(r.db, "SELECT site_id FROM site_ssl", " SSL ", siteIDs)
 }
 
 func (r *SSLRepo) CountByCertStoreID(certStoreID string) (int, error) {

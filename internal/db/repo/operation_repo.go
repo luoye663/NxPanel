@@ -91,9 +91,9 @@ const operationFields = `id, action, target_type, target_id, status,
 			message, error_code, error_message, stderr,
 			created_at, finished_at`
 
-func scanOperation(row interface{ Scan(...any) error }) (*Operation, error) {
+func scanOperation(row scanner) (*Operation, error) {
 	o := &Operation{}
-	err := row.Scan(
+	err := scanFields(row,
 		&o.ID, &o.Action, &o.TargetType, &o.TargetID, &o.Status,
 		&o.RequestID, &o.Actor, &o.IP, &o.UserAgent,
 		&o.Message, &o.ErrorCode, &o.ErrorMessage, &o.Stderr,
@@ -148,33 +148,8 @@ func (r *OperationRepo) List(page, pageSize int, targetType, targetID string) ([
 		args = append(args, targetID)
 	}
 
-	var total int
-	if err := r.db.QueryRow(
-		"SELECT COUNT(*) FROM operations "+where, args...,
-	).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("查询操作记录总数失败: %w", err)
-	}
-
-	offset := (page - 1) * pageSize
-	querySQL := `SELECT ` + operationFields + ` FROM operations ` + where + ` ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`
-	args = append(args, pageSize, offset)
-
-	rows, err := r.db.Query(querySQL, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("查询操作记录列表失败: %w", err)
-	}
-	defer rows.Close()
-
-	var ops []*Operation
-	for rows.Next() {
-		op, err := scanOperation(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		ops = append(ops, op)
-	}
-
-	return ops, total, rows.Err()
+	return queryPage(r.db, "操作记录", "SELECT COUNT(*) FROM operations "+where,
+		"SELECT "+operationFields+" FROM operations "+where+" ORDER BY created_at DESC, rowid DESC", args, page, pageSize, scanOperation)
 }
 
 func (r *OperationRepo) DeleteAll() error {

@@ -3,7 +3,6 @@ package accesslimit
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -11,12 +10,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 	"github.com/luoye663/nxpanel/internal/sitequery"
 )
 
@@ -550,21 +549,11 @@ func (svc *Service) DeleteAuthRule(ctx context.Context, siteID, ruleID string, r
 	svc.ensureAccessLimitPath(site)
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.delete_auth_rule", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("删除加密访问规则: %s 站点 %s", rule.Name, site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.delete_auth_rule", "site", siteID, requestID, fmt.Sprintf("删除加密访问规则: %s 站点 %s", rule.Name, site.PrimaryDomain)))
 
 	accessLimitContent := svc.buildAccessLimitContent(siteID)
 	changes := []agentclient.FileChangeRequest{
-		{
-			Type:          "write",
-			Path:          site.AccessLimitPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(accessLimitContent)),
-			Perm:          0644,
-		},
+		nginxchange.Write(site.AccessLimitPath, []byte(accessLimitContent), 0644),
 		{
 			Type: "remove",
 			Path: htpasswdPath,
@@ -940,12 +929,7 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 	svc.ensureAccessLimitPath(site)
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.update_access_limit", TargetType: "site", TargetID: site.ID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("%s 站点 %s", message, site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.update_access_limit", "site", site.ID, requestID, fmt.Sprintf("%s 站点 %s", message, site.PrimaryDomain)))
 
 	accessLimitContent := svc.buildAccessLimitContent(site.ID)
 
@@ -955,12 +939,7 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 			Path: filepath.Dir(site.AccessLimitPath),
 			Perm: 0755,
 		},
-		{
-			Type:          "write",
-			Path:          site.AccessLimitPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(accessLimitContent)),
-			Perm:          0644,
-		},
+		nginxchange.Write(site.AccessLimitPath, []byte(accessLimitContent), 0644),
 	}
 
 	for path, content := range extraFiles {
@@ -972,12 +951,7 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 			Path: filepath.Dir(path),
 			Perm: 0755,
 		})
-		changes = append(changes, agentclient.FileChangeRequest{
-			Type:          "write",
-			Path:          path,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
-			Perm:          0644,
-		})
+		changes = append(changes, nginxchange.Write(path, []byte(content), 0644))
 	}
 
 	if err := svc.applyAccessChanges(ctx, site, opID, changes); err != nil {
@@ -990,15 +964,8 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 func (svc *Service) applyAccessChanges(ctx context.Context, site *repo.Site, opID string, changes []agentclient.FileChangeRequest) error {
 	svc.maybeInjectAccessLimitMarker(ctx, site, &changes)
 
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes:     changes,
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return app.NewAppError(app.ErrAgentUnavailable, "应用配置失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, changes, site.Status == "enabled", "应用配置失败: "); err != nil {
+		return err
 	}
 
 	_ = svc.opRepo.UpdateStatus(opID, "success")
@@ -1019,12 +986,7 @@ func (svc *Service) maybeInjectAccessLimitMarker(ctx context.Context, site *repo
 		slog.Warn("注入 ACCESS-LIMIT marker 失败", "site_id", site.ID, "error", injectErr)
 		return
 	}
-	*changes = append(*changes, agentclient.FileChangeRequest{
-		Type:          "write",
-		Path:          site.ConfigPath,
-		ContentBase64: base64.StdEncoding.EncodeToString(patched),
-		Perm:          0644,
-	})
+	*changes = append(*changes, nginxchange.Write(site.ConfigPath, patched, 0644))
 }
 
 func cleanExtensionPattern(raw string) string {
@@ -1343,19 +1305,12 @@ func (svc *Service) refreshAccountReferences(ctx context.Context, account *repo.
 			continue
 		}
 		opID := app.NewOperationID()
-		_ = svc.opRepo.Create(&repo.Operation{ID: opID, Action: "site.update_proxy_auth", TargetType: "site", TargetID: site.ID, Status: "pending", RequestID: requestID, Actor: "admin", Message: "更新反向代理访问账户", CreatedAt: time.Now().UTC().Format(time.RFC3339)})
-		_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-			OperationID: opID,
-			Changes: []agentclient.FileChangeRequest{
-				{Type: "mkdir", Path: filepath.Dir(proxy.AuthHtpasswdPath), Perm: 0755},
-				{Type: "write", Path: proxy.AuthHtpasswdPath, ContentBase64: base64.StdEncoding.EncodeToString([]byte(AccountFileContent(accounts))), Perm: 0644},
-			},
-			TestNginx:   true,
-			ReloadNginx: site.Status == "enabled",
-		})
-		if agentErr != nil {
-			_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-			return app.NewAppError(app.ErrAgentUnavailable, "应用反代访问账户失败: "+agentErr.Error(), nil)
+		_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.update_proxy_auth", "site", site.ID, requestID, "更新反向代理访问账户"))
+		if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
+			{Type: "mkdir", Path: filepath.Dir(proxy.AuthHtpasswdPath), Perm: 0755},
+			nginxchange.Write(proxy.AuthHtpasswdPath, []byte(AccountFileContent(accounts)), 0644),
+		}, site.Status == "enabled", "应用反代访问账户失败: "); err != nil {
+			return err
 		}
 		_ = svc.opRepo.UpdateStatus(opID, "success")
 	}

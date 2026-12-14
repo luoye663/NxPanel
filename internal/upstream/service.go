@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 )
 
 type store interface {
@@ -272,7 +272,7 @@ func (s *Service) applyCurrent(ctx context.Context, operationID string) error {
 		OperationID: operationID,
 		Changes: []agentclient.FileChangeRequest{
 			{Type: "mkdir", Path: filepath.Dir(s.filePath), Perm: 0755},
-			{Type: "write", Path: s.filePath, ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)), Perm: 0644},
+			nginxchange.Write(s.filePath, []byte(content), 0644),
 		},
 		TestNginx: true, ReloadNginx: true,
 	})
@@ -283,13 +283,7 @@ func (s *Service) applyCurrent(ctx context.Context, operationID string) error {
 		return &applyFailure{cause: fmt.Errorf("agent returned an empty transaction response"), code: app.ErrInternalError, outcome: "applied"}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	backups := make([]*repo.Backup, 0, len(result.Backups))
-	for _, item := range result.Backups {
-		backups = append(backups, &repo.Backup{
-			ID: app.NewID("backup"), OperationID: operationID, FilePath: item.FilePath,
-			BackupPath: item.BackupPath, FileExisted: item.Existed, CreatedAt: now,
-		})
-	}
+	backups := nginxchange.Backups(operationID, now, result.Backups)
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.store.RecordApplied(recordCtx, operationID, desiredHash, s.filePath, now, backups); err != nil {
@@ -300,11 +294,7 @@ func (s *Service) applyCurrent(ctx context.Context, operationID string) error {
 
 func (s *Service) beginOperation(requestID, action, targetID, message string) (string, error) {
 	opID := app.NewOperationID()
-	err := s.operations.Create(&repo.Operation{
-		ID: opID, Action: action, TargetType: "nginx_upstream", TargetID: targetID,
-		Status: "pending", RequestID: requestID, Actor: "admin", Message: message,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	err := s.operations.Create(nginxchange.Pending(opID, action, "nginx_upstream", targetID, requestID, message))
 	if err != nil {
 		return "", internalError(fmt.Errorf("create operation: %w", err))
 	}

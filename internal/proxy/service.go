@@ -9,7 +9,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 	"github.com/luoye663/nxpanel/internal/security"
 	"github.com/luoye663/nxpanel/internal/sitequery"
 )
@@ -443,12 +443,7 @@ func (svc *Service) Sync(ctx context.Context, siteID, requestID string) (string,
 // applyNginxConfig 应用 Nginx 配置
 func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxies []*repo.SiteProxy, action, requestID string, extraFiles map[string]string, managedAuth bool) (string, error) {
 	opID := app.NewOperationID()
-	if err := svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: action, TargetType: "site", TargetID: site.ID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("更新站点 %s 反代配置", site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
+	if err := svc.opRepo.Create(nginxchange.Pending(opID, action, "site", site.ID, requestID, fmt.Sprintf("更新站点 %s 反代配置", site.PrimaryDomain))); err != nil {
 		return "", desiredSyncError(app.ErrInternalError, "创建操作记录失败: "+err.Error(), "", "not_attempted")
 	}
 
@@ -507,12 +502,7 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 
 	// 准备文件变更列表
 	changes := []agentclient.FileChangeRequest{
-		{
-			Type:          "write",
-			Path:          site.ConfigPath,
-			ContentBase64: base64.StdEncoding.EncodeToString(patched),
-			Perm:          0644,
-		},
+		nginxchange.Write(site.ConfigPath, patched, 0644),
 	}
 
 	proxyCacheConfPath := filepath.Join(svc.panelDir, "conf.d", "proxy-cache.conf")
@@ -527,12 +517,7 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 
 		// 创建/更新 conf.d/proxy-cache.conf
 		proxyCacheContent := nginx.BuildProxyCacheConf(cacheDir)
-		changes = append(changes, agentclient.FileChangeRequest{
-			Type:          "write",
-			Path:          proxyCacheConfPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(proxyCacheContent)),
-			Perm:          0644,
-		})
+		changes = append(changes, nginxchange.Write(proxyCacheConfPath, []byte(proxyCacheContent), 0644))
 	} else {
 		// 没有代理需要 Nginx 缓存，移除 conf.d/proxy-cache.conf
 		changes = append(changes, agentclient.FileChangeRequest{
@@ -550,12 +535,7 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 			continue
 		}
 		changes = append(changes, agentclient.FileChangeRequest{Type: "mkdir", Path: filepath.Dir(path), Perm: 0755})
-		changes = append(changes, agentclient.FileChangeRequest{
-			Type:          "write",
-			Path:          path,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
-			Perm:          0644,
-		})
+		changes = append(changes, nginxchange.Write(path, []byte(content), 0644))
 	}
 
 	var finishPolicy func(error) error
@@ -587,13 +567,7 @@ func (svc *Service) applyNginxConfig(ctx context.Context, site *repo.Site, proxi
 	if result == nil {
 		return opID, svc.failConfigApply(ctx, opID, app.ErrInternalError, fmt.Errorf("Agent 返回空事务结果"), "applied")
 	}
-	backups := make([]*repo.Backup, 0, len(result.Backups))
-	for _, item := range result.Backups {
-		backups = append(backups, &repo.Backup{
-			ID: app.NewID("backup"), OperationID: opID, FilePath: item.FilePath,
-			BackupPath: item.BackupPath, FileExisted: item.Existed,
-		})
-	}
+	backups := nginxchange.Backups(opID, "", result.Backups)
 	recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	err = svc.backupRepo.CreateMany(recordCtx, backups)
 	cancelRecord()

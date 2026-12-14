@@ -3,7 +3,6 @@ package repo
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -26,30 +25,24 @@ func (r *AuthAccountRepo) ListForSite(siteID string) ([]*AuthAccount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("查询访问账户失败 site_id=%s: %w", siteID, err)
 	}
-	defer rows.Close()
-	return scanAuthAccounts(rows)
+	return collectRows(rows, scanAccount)
 }
 
 func (r *AuthAccountRepo) ListByIDs(ids []string) ([]*AuthAccount, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
+	placeholders, args := idParams(ids)
+
 	rows, err := r.db.Query(
 		`SELECT id, scope, COALESCE(site_id, ''), username, password_hash, enabled, created_at, updated_at
-		FROM auth_accounts WHERE id IN (`+strings.Join(placeholders, ",")+") ORDER BY username",
+		FROM auth_accounts WHERE id IN (`+placeholders+") ORDER BY username",
 		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("按 ID 查询访问账户失败: %w", err)
 	}
-	defer rows.Close()
-	return scanAuthAccounts(rows)
+	return collectRows(rows, scanAccount)
 }
 
 func (r *AuthAccountRepo) GetByID(id string) (*AuthAccount, error) {
@@ -57,15 +50,13 @@ func (r *AuthAccountRepo) GetByID(id string) (*AuthAccount, error) {
 		`SELECT id, scope, COALESCE(site_id, ''), username, password_hash, enabled, created_at, updated_at
 		FROM auth_accounts WHERE id = ?`, id,
 	)
-	account := &AuthAccount{}
-	var enabledInt int
-	if err := row.Scan(&account.ID, &account.Scope, &account.SiteID, &account.Username, &account.PasswordHash, &enabledInt, &account.CreatedAt, &account.UpdatedAt); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
+	account, err := scanAccount(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, fmt.Errorf("查询访问账户失败 id=%s: %w", id, err)
 	}
-	account.Enabled = enabledInt == 1
 	return account, nil
 }
 
@@ -131,18 +122,14 @@ func (r *AuthAccountRepo) CountReferences(id string) (int, error) {
 	return count, nil
 }
 
-func scanAuthAccounts(rows *sql.Rows) ([]*AuthAccount, error) {
-	var accounts []*AuthAccount
-	for rows.Next() {
-		account := &AuthAccount{}
-		var enabledInt int
-		if err := rows.Scan(&account.ID, &account.Scope, &account.SiteID, &account.Username, &account.PasswordHash, &enabledInt, &account.CreatedAt, &account.UpdatedAt); err != nil {
-			return nil, err
-		}
-		account.Enabled = enabledInt == 1
-		accounts = append(accounts, account)
+func scanAccount(row scanner) (*AuthAccount, error) {
+	account := &AuthAccount{}
+	var enabledInt int
+	if err := scanFields(row, &account.ID, &account.Scope, &account.SiteID, &account.Username, &account.PasswordHash, &enabledInt, &account.CreatedAt, &account.UpdatedAt); err != nil {
+		return nil, err
 	}
-	return accounts, rows.Err()
+	account.Enabled = enabledInt == 1
+	return account, nil
 }
 
 func nullIfEmpty(value string) any {

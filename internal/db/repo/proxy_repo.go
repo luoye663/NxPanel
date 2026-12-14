@@ -246,33 +246,7 @@ func (r *ProxyRepo) CheckPathConflict(siteID, locationPath, excludeID string) (b
 
 // GetBySiteID 根据 site_id 获取反向代理配置（兼容旧代码，返回第一个）
 func (r *ProxyRepo) EnabledBySiteIDs(siteIDs []string) (map[string]bool, error) {
-	result := make(map[string]bool, len(siteIDs))
-	if len(siteIDs) == 0 {
-		return result, nil
-	}
-	placeholders := ""
-	args := make([]interface{}, len(siteIDs))
-	for i, id := range siteIDs {
-		if i > 0 {
-			placeholders += ","
-		}
-		placeholders += "?"
-		args[i] = id
-	}
-	query := "SELECT DISTINCT site_id FROM site_proxy WHERE enabled = 1 AND site_id IN (" + placeholders + ")"
-	rows, err := r.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("批量查询反代启用状态失败: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var siteID string
-		if err := rows.Scan(&siteID); err != nil {
-			return nil, fmt.Errorf("扫描反代启用状态失败: %w", err)
-		}
-		result[siteID] = true
-	}
-	return result, nil
+	return enabledSites(r.db, "SELECT DISTINCT site_id FROM site_proxy", "反代", siteIDs)
 }
 
 func (r *ProxyRepo) GetBySiteID(siteID string) (*SiteProxy, error) {

@@ -14,51 +14,28 @@ func NewHotlinkRuleRepo(db *sql.DB) *HotlinkRuleRepo {
 	return &HotlinkRuleRepo{db: db}
 }
 
-func (r *HotlinkRuleRepo) ListBySiteID(siteID string) ([]*SiteHotlinkRule, error) {
-	rows, err := r.db.Query(
-		`SELECT id, site_id, name, enabled, extensions, referers, allow_empty_referer, block_status, sort_order, created_at, updated_at
-		FROM site_hotlink_rules WHERE site_id = ? ORDER BY sort_order, created_at`,
-		siteID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("查询防盗链规则失败 site_id=%s: %w", siteID, err)
-	}
-	defer rows.Close()
+const hotlinkRuleSelect = `SELECT id, site_id, name, enabled, extensions, referers, allow_empty_referer, block_status, sort_order, created_at, updated_at
+		FROM site_hotlink_rules`
 
-	var rules []*SiteHotlinkRule
-	for rows.Next() {
-		rule := &SiteHotlinkRule{}
-		var enabledInt, allowEmptyInt int
-		if err := rows.Scan(&rule.ID, &rule.SiteID, &rule.Name, &enabledInt, &rule.Extensions,
-			&rule.Referers, &allowEmptyInt, &rule.BlockStatus, &rule.SortOrder,
-			&rule.CreatedAt, &rule.UpdatedAt); err != nil {
-			return nil, err
-		}
-		rule.Enabled = enabledInt == 1
-		rule.AllowEmptyReferer = allowEmptyInt == 1
-		rules = append(rules, rule)
-	}
-	return rules, rows.Err()
-}
-
-func (r *HotlinkRuleRepo) GetByID(id string) (*SiteHotlinkRule, error) {
+func scanHotlinkRule(row scanner) (*SiteHotlinkRule, error) {
 	rule := &SiteHotlinkRule{}
 	var enabledInt, allowEmptyInt int
-	err := r.db.QueryRow(
-		`SELECT id, site_id, name, enabled, extensions, referers, allow_empty_referer, block_status, sort_order, created_at, updated_at
-		FROM site_hotlink_rules WHERE id = ?`, id,
-	).Scan(&rule.ID, &rule.SiteID, &rule.Name, &enabledInt, &rule.Extensions,
+	if err := scanFields(row, &rule.ID, &rule.SiteID, &rule.Name, &enabledInt, &rule.Extensions,
 		&rule.Referers, &allowEmptyInt, &rule.BlockStatus, &rule.SortOrder,
-		&rule.CreatedAt, &rule.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("查询防盗链规则失败 id=%s: %w", id, err)
+		&rule.CreatedAt, &rule.UpdatedAt); err != nil {
+		return nil, err
 	}
 	rule.Enabled = enabledInt == 1
 	rule.AllowEmptyReferer = allowEmptyInt == 1
 	return rule, nil
+}
+
+func (r *HotlinkRuleRepo) ListBySiteID(siteID string) ([]*SiteHotlinkRule, error) {
+	return listSiteRules(r.db, hotlinkRuleSelect, "防盗链规则", siteID, scanHotlinkRule)
+}
+
+func (r *HotlinkRuleRepo) GetByID(id string) (*SiteHotlinkRule, error) {
+	return getSiteRule(r.db, hotlinkRuleSelect, "防盗链规则", id, scanHotlinkRule)
 }
 
 func (r *HotlinkRuleRepo) Create(rule *SiteHotlinkRule) error {

@@ -130,32 +130,8 @@ func (r *SiteRepo) List(page, pageSize int, keyword, status string) ([]*Site, in
 		args = append(args, status)
 	}
 
-	var total int
-	countSQL := "SELECT COUNT(*) FROM sites " + where
-	if err := r.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("查询站点总数失败: %w", err)
-	}
-
-	offset := (page - 1) * pageSize
-	querySQL := siteSelect + ` ` + where + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
-	args = append(args, pageSize, offset)
-
-	rows, err := r.db.Query(querySQL, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("查询站点列表失败: %w", err)
-	}
-	defer rows.Close()
-
-	var sites []*Site
-	for rows.Next() {
-		s, err := scanSite(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		sites = append(sites, s)
-	}
-
-	return sites, total, rows.Err()
+	return queryPage(r.db, "站点", "SELECT COUNT(*) FROM sites "+where,
+		siteSelect+" "+where+" ORDER BY created_at DESC", args, page, pageSize, scanSite)
 }
 
 func (r *SiteRepo) Update(s *Site) error {

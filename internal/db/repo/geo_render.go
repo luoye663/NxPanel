@@ -65,8 +65,7 @@ func (r *GeoAccessRepo) LoadLegacyGeo(ctx context.Context) (*GeoRenderData, erro
 		if err != nil {
 			return nil, err
 		}
-		err = loadGeoRows(ctx, tx, `SELECT id,site_id,name,rule_type,ips_json,enabled,sort_order,created_at,updated_at
- FROM site_ip_whitelist_rules`+where+" ORDER BY site_id,sort_order,created_at", args, scanIPRule, func(rule *SiteIPWhitelistRule) {
+		err = loadGeoRows(ctx, tx, ipWhitelistRuleSelect+where+" ORDER BY site_id,sort_order,created_at", args, scanIPRule, func(rule *SiteIPWhitelistRule) {
 			data.IPs[rule.SiteID] = append(data.IPs[rule.SiteID], rule)
 		})
 		if err != nil {
@@ -76,7 +75,7 @@ func (r *GeoAccessRepo) LoadLegacyGeo(ctx context.Context) (*GeoRenderData, erro
 	return data, tx.Commit()
 }
 
-func loadGeoRows[T any](ctx context.Context, tx *sql.Tx, query string, args []any, scan func(*sql.Rows) (*T, error), add func(*T)) error {
+func loadGeoRows[T any](ctx context.Context, tx *sql.Tx, query string, args []any, scan func(scanner) (*T, error), add func(*T)) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

@@ -7,6 +7,26 @@ import (
 	"time"
 )
 
+// 四种旧规则使用相同的查询顺序和缺失记录约定，列与扫描函数仍由各规则定义。
+func listSiteRules[T any](db *sql.DB, query, label, siteID string, scan func(scanner) (*T, error)) ([]*T, error) {
+	rows, err := db.Query(query+" WHERE site_id = ? ORDER BY sort_order, created_at", siteID)
+	if err != nil {
+		return nil, fmt.Errorf("查询%s失败 site_id=%s: %w", label, siteID, err)
+	}
+	return collectRows(rows, scan)
+}
+
+func getSiteRule[T any](db *sql.DB, query, label, id string, scan func(scanner) (*T, error)) (*T, error) {
+	rule, err := scan(db.QueryRow(query+" WHERE id = ?", id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询%s失败 id=%s: %w", label, id, err)
+	}
+	return rule, nil
+}
+
 type AuthRuleRepo struct {
 	db *sql.DB
 }
@@ -15,49 +35,27 @@ func NewAuthRuleRepo(db *sql.DB) *AuthRuleRepo {
 	return &AuthRuleRepo{db: db}
 }
 
-func (r *AuthRuleRepo) ListBySiteID(siteID string) ([]*SiteAuthRule, error) {
-	rows, err := r.db.Query(
-		`SELECT id, site_id, name, path, username, password_hash, htpasswd_path, enabled, sort_order, created_at, updated_at
-		FROM site_auth_rules WHERE site_id = ? ORDER BY sort_order, created_at`,
-		siteID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("查询加密访问规则失败 site_id=%s: %w", siteID, err)
-	}
-	defer rows.Close()
+const authRuleSelect = `SELECT id, site_id, name, path, username, password_hash, htpasswd_path, enabled, sort_order, created_at, updated_at
+		FROM site_auth_rules`
 
-	var rules []*SiteAuthRule
-	for rows.Next() {
-		rule := &SiteAuthRule{}
-		var enabledInt int
-		if err := rows.Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.Path, &rule.Username,
-			&rule.PasswordHash, &rule.HtpasswdPath, &enabledInt, &rule.SortOrder,
-			&rule.CreatedAt, &rule.UpdatedAt); err != nil {
-			return nil, err
-		}
-		rule.Enabled = enabledInt == 1
-		rules = append(rules, rule)
-	}
-	return rules, rows.Err()
-}
-
-func (r *AuthRuleRepo) GetByID(id string) (*SiteAuthRule, error) {
+func scanAuthRule(row scanner) (*SiteAuthRule, error) {
 	rule := &SiteAuthRule{}
 	var enabledInt int
-	err := r.db.QueryRow(
-		`SELECT id, site_id, name, path, username, password_hash, htpasswd_path, enabled, sort_order, created_at, updated_at
-		FROM site_auth_rules WHERE id = ?`, id,
-	).Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.Path, &rule.Username,
+	if err := scanFields(row, &rule.ID, &rule.SiteID, &rule.Name, &rule.Path, &rule.Username,
 		&rule.PasswordHash, &rule.HtpasswdPath, &enabledInt, &rule.SortOrder,
-		&rule.CreatedAt, &rule.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("查询加密访问规则失败 id=%s: %w", id, err)
+		&rule.CreatedAt, &rule.UpdatedAt); err != nil {
+		return nil, err
 	}
 	rule.Enabled = enabledInt == 1
 	return rule, nil
+}
+
+func (r *AuthRuleRepo) ListBySiteID(siteID string) ([]*SiteAuthRule, error) {
+	return listSiteRules(r.db, authRuleSelect, "加密访问规则", siteID, scanAuthRule)
+}
+
+func (r *AuthRuleRepo) GetByID(id string) (*SiteAuthRule, error) {
+	return getSiteRule(r.db, authRuleSelect, "加密访问规则", id, scanAuthRule)
 }
 
 func (r *AuthRuleRepo) Create(rule *SiteAuthRule) error {
@@ -160,57 +158,31 @@ func NewDenyRuleRepo(db *sql.DB) *DenyRuleRepo {
 	return &DenyRuleRepo{db: db}
 }
 
-func (r *DenyRuleRepo) ListBySiteID(siteID string) ([]*SiteDenyRule, error) {
-	rows, err := r.db.Query(
-		`SELECT id, site_id, name, deny_type, pattern, extension_pattern, path_pattern, enabled, sort_order, created_at, updated_at
-		FROM site_deny_rules WHERE site_id = ? ORDER BY sort_order, created_at`,
-		siteID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("查询禁止访问规则失败 site_id=%s: %w", siteID, err)
-	}
-	defer rows.Close()
+const denyRuleSelect = `SELECT id, site_id, name, deny_type, pattern, extension_pattern, path_pattern, enabled, sort_order, created_at, updated_at
+		FROM site_deny_rules`
 
-	var rules []*SiteDenyRule
-	for rows.Next() {
-		rule := &SiteDenyRule{}
-		var enabledInt int
-		var extPattern, pathPattern sql.NullString
-		if err := rows.Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.DenyType,
-			&rule.Pattern, &extPattern, &pathPattern,
-			&enabledInt, &rule.SortOrder,
-			&rule.CreatedAt, &rule.UpdatedAt); err != nil {
-			return nil, err
-		}
-		rule.ExtensionPattern = extPattern.String
-		rule.PathPattern = pathPattern.String
-		rule.Enabled = enabledInt == 1
-		rules = append(rules, rule)
-	}
-	return rules, rows.Err()
-}
-
-func (r *DenyRuleRepo) GetByID(id string) (*SiteDenyRule, error) {
+func scanDenyRule(row scanner) (*SiteDenyRule, error) {
 	rule := &SiteDenyRule{}
 	var enabledInt int
 	var extPattern, pathPattern sql.NullString
-	err := r.db.QueryRow(
-		`SELECT id, site_id, name, deny_type, pattern, extension_pattern, path_pattern, enabled, sort_order, created_at, updated_at
-		FROM site_deny_rules WHERE id = ?`, id,
-	).Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.DenyType,
+	if err := scanFields(row, &rule.ID, &rule.SiteID, &rule.Name, &rule.DenyType,
 		&rule.Pattern, &extPattern, &pathPattern,
 		&enabledInt, &rule.SortOrder,
-		&rule.CreatedAt, &rule.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("查询禁止访问规则失败 id=%s: %w", id, err)
+		&rule.CreatedAt, &rule.UpdatedAt); err != nil {
+		return nil, err
 	}
 	rule.ExtensionPattern = extPattern.String
 	rule.PathPattern = pathPattern.String
 	rule.Enabled = enabledInt == 1
 	return rule, nil
+}
+
+func (r *DenyRuleRepo) ListBySiteID(siteID string) ([]*SiteDenyRule, error) {
+	return listSiteRules(r.db, denyRuleSelect, "禁止访问规则", siteID, scanDenyRule)
+}
+
+func (r *DenyRuleRepo) GetByID(id string) (*SiteDenyRule, error) {
+	return getSiteRule(r.db, denyRuleSelect, "禁止访问规则", id, scanDenyRule)
 }
 
 func (r *DenyRuleRepo) Create(rule *SiteDenyRule) error {
@@ -261,10 +233,13 @@ func NewIPWhitelistRuleRepo(db *sql.DB) *IPWhitelistRuleRepo {
 	return &IPWhitelistRuleRepo{db: db}
 }
 
-func scanIPRule(rows *sql.Rows) (*SiteIPWhitelistRule, error) {
+const ipWhitelistRuleSelect = `SELECT id, site_id, name, rule_type, ips_json, enabled, sort_order, created_at, updated_at
+		FROM site_ip_whitelist_rules`
+
+func scanIPRule(row scanner) (*SiteIPWhitelistRule, error) {
 	rule := &SiteIPWhitelistRule{}
 	var enabledInt int
-	if err := rows.Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.RuleType, &rule.IPsJSON, &enabledInt, &rule.SortOrder, &rule.CreatedAt, &rule.UpdatedAt); err != nil {
+	if err := scanFields(row, &rule.ID, &rule.SiteID, &rule.Name, &rule.RuleType, &rule.IPsJSON, &enabledInt, &rule.SortOrder, &rule.CreatedAt, &rule.UpdatedAt); err != nil {
 		return nil, err
 	}
 	rule.Enabled = enabledInt == 1
@@ -272,42 +247,11 @@ func scanIPRule(rows *sql.Rows) (*SiteIPWhitelistRule, error) {
 }
 
 func (r *IPWhitelistRuleRepo) ListBySiteID(siteID string) ([]*SiteIPWhitelistRule, error) {
-	rows, err := r.db.Query(
-		`SELECT id, site_id, name, rule_type, ips_json, enabled, sort_order, created_at, updated_at
-		FROM site_ip_whitelist_rules WHERE site_id = ? ORDER BY sort_order, created_at`,
-		siteID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("查询 IP 白名单规则失败 site_id=%s: %w", siteID, err)
-	}
-	defer rows.Close()
-
-	var rules []*SiteIPWhitelistRule
-	for rows.Next() {
-		rule, err := scanIPRule(rows)
-		if err != nil {
-			return nil, err
-		}
-		rules = append(rules, rule)
-	}
-	return rules, rows.Err()
+	return listSiteRules(r.db, ipWhitelistRuleSelect, " IP 白名单规则", siteID, scanIPRule)
 }
 
 func (r *IPWhitelistRuleRepo) GetByID(id string) (*SiteIPWhitelistRule, error) {
-	rule := &SiteIPWhitelistRule{}
-	var enabledInt int
-	err := r.db.QueryRow(
-		`SELECT id, site_id, name, rule_type, ips_json, enabled, sort_order, created_at, updated_at
-		FROM site_ip_whitelist_rules WHERE id = ?`, id,
-	).Scan(&rule.ID, &rule.SiteID, &rule.Name, &rule.RuleType, &rule.IPsJSON, &enabledInt, &rule.SortOrder, &rule.CreatedAt, &rule.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("查询 IP 白名单规则失败 id=%s: %w", id, err)
-	}
-	rule.Enabled = enabledInt == 1
-	return rule, nil
+	return getSiteRule(r.db, ipWhitelistRuleSelect, " IP 白名单规则", id, scanIPRule)
 }
 
 func (r *IPWhitelistRuleRepo) Create(rule *SiteIPWhitelistRule) error {

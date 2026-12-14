@@ -2,18 +2,17 @@ package hotlink
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 	"github.com/luoye663/nxpanel/internal/security"
 )
 
@@ -230,16 +229,11 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 	content := renderHotlinkInclude(rules)
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: action, TargetType: "site", TargetID: site.ID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("%s 站点 %s", message, site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, action, "site", site.ID, requestID, fmt.Sprintf("%s 站点 %s", message, site.PrimaryDomain)))
 
 	changes := []agentclient.FileChangeRequest{
 		{Type: "mkdir", Path: filepath.Dir(site.HotlinkPath), Perm: 0755},
-		{Type: "write", Path: site.HotlinkPath, ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)), Perm: 0644},
+		nginxchange.Write(site.HotlinkPath, []byte(content), 0644),
 	}
 	if configContent, _, readErr := svc.agent.ReadFile(ctx, site.ConfigPath); readErr == nil {
 		markerBody := []byte("    include " + site.HotlinkPath + ";\n")
@@ -248,26 +242,14 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 			_ = svc.opRepo.UpdateError(opID, "failed", app.ErrValidationFailed, injectErr.Error(), "")
 			return app.NewAppError(app.ErrValidationFailed, "防盗链标识块注入失败: "+injectErr.Error(), nil)
 		}
-		changes = append(changes, agentclient.FileChangeRequest{
-			Type:          "write",
-			Path:          site.ConfigPath,
-			ContentBase64: base64.StdEncoding.EncodeToString(patched),
-			Perm:          0644,
-		})
+		changes = append(changes, nginxchange.Write(site.ConfigPath, patched, 0644))
 	} else {
 		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, readErr.Error(), "")
 		return app.NewAppError(app.ErrAgentUnavailable, "读取配置文件失败: "+readErr.Error(), nil)
 	}
 
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes:     changes,
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return app.NewAppError(app.ErrAgentUnavailable, "应用防盗链配置失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, changes, site.Status == "enabled", "应用防盗链配置失败: "); err != nil {
+		return err
 	}
 	_ = svc.opRepo.UpdateStatus(opID, "success")
 	return nil

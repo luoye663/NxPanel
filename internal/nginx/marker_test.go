@@ -372,3 +372,39 @@ func assertMarkerOrder(t *testing.T, content string, names []string) {
 		last = idx
 	}
 }
+
+func BenchmarkMarkerPatches(b *testing.B) {
+	content := bytes.Repeat([]byte("    # user settings\n"), 5000)
+	patches := []BlockPatch{{"LISTEN", []byte("listen 80;")}, {"SERVER-NAME", []byte("server_name example.org;")}, {"ROOT", []byte("root /srv;")}, {"LOG", []byte("access_log off;")}}
+	for _, p := range patches {
+		content = append(content, markerStart(p.Name)+"\nold\n"+markerEnd(p.Name)+"\n"...)
+	}
+	for b.Loop() {
+		if _, err := ApplyMarkerPatches(content, patches); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestBatchPatchesMatchSequentialEdits(t *testing.T) {
+	original := []byte("#NXPANEL-SITE-START site_id=abc\n  #NXPANEL-ROOT-START\n  old\n  #NXPANEL-ROOT-END\ncustom\n#NXPANEL-LOG-START\nlog\n#NXPANEL-LOG-END\n#NXPANEL-SITE-END\n")
+	for _, patches := range [][]BlockPatch{
+		{{"LOG", nil}, {"ROOT", []byte("root /srv;")}},
+		{{"ROOT", []byte("first")}, {"ROOT", []byte("second")}},
+		{{"ROOT", []byte("new")}, {"SITE", []byte("replacement")}},
+		{{"ROOT", []byte("#NXPANEL-LOG-START")}, {"LOG", nil}},
+	} {
+		expected := original
+		var wantErr error
+		for _, p := range patches {
+			expected, wantErr = ReplaceMarkerBlock(expected, p.Name, p.Body)
+			if wantErr != nil {
+				break
+			}
+		}
+		got, err := ApplyMarkerPatches(original, patches)
+		if !bytes.Equal(got, expected) || (err == nil) != (wantErr == nil) || errors.Is(err, ErrMarkerDuplicated) != errors.Is(wantErr, ErrMarkerDuplicated) {
+			t.Fatalf("patches=%v got %q %v, want %q %v", patches, got, err, expected, wantErr)
+		}
+	}
+}
