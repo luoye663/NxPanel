@@ -45,10 +45,12 @@ func (svc *Service) ScanCertificate(ctx context.Context, siteID string) (*Certif
 		}
 		return nil, app.NewAppError(app.ErrAgentUnavailable, "读取站点配置失败", nil)
 	}
-	ref := nginxpatch.InspectCertificate(string(content), site.PrimaryDomain)
-	if resolved, _, resolveErr := svc.resolveCertificate(ctx, string(content), site.PrimaryDomain); resolveErr == nil {
+	index := nginxpatch.IndexCertificate(string(content), site.PrimaryDomain)
+	var ref nginxpatch.CertificateReference
+	if resolved, _, resolveErr := svc.resolveCertificate(ctx, index); resolveErr == nil {
 		ref = resolved
 	} else {
+		ref = index.Inspect()
 		ref.ReadOnlyReason = resolveErr.Error()
 	}
 	result := &CertificateScan{CertificateReference: ref, configPath: site.ConfigPath, SiteID: site.ID, PrimaryDomain: site.PrimaryDomain, AdoptionStatus: "unknown"}

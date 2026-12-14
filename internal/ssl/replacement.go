@@ -73,7 +73,8 @@ func (svc *Service) replacement(ctx context.Context, id string, req *Replacement
 	if err != nil {
 		return nil, "", nil, nil, app.NewAppError(app.ErrAgentUnavailable, "读取配置失败", nil)
 	}
-	ref, checks, resolveErr := svc.resolveCertificate(ctx, string(content), site.PrimaryDomain)
+	index := nginxpatch.IndexCertificate(string(content), site.PrimaryDomain)
+	ref, checks, resolveErr := svc.resolveCertificate(ctx, index)
 	if resolveErr != nil {
 		return nil, "", nil, nil, app.NewAppError(app.ErrValidationFailed, "只能只读展示："+resolveErr.Error(), nil)
 	}
@@ -110,7 +111,7 @@ func (svc *Service) replacement(ctx context.Context, id string, req *Replacement
 	if len(matched) == 0 {
 		return nil, "", nil, nil, app.NewAppError(app.ErrValidationFailed, "新证书未覆盖任何已绑定域名", map[string]any{"unmatched_domains": unmatched})
 	}
-	patched, err := nginxpatch.ReplaceResolvedCertificate(string(content), site.PrimaryDomain, ref.FileHash, cert.CertPath, cert.KeyPath)
+	patched, err := index.ReplaceResolved(ref.FileHash, cert.CertPath, cert.KeyPath)
 	if err != nil {
 		return nil, "", nil, nil, err
 	}
