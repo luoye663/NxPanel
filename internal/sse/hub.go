@@ -13,15 +13,16 @@ type Event struct {
 }
 
 type Stream struct {
-	id       string
-	mu       sync.RWMutex
-	subs     map[uint64]chan Event
-	nextSub  uint64
-	done     chan struct{}
-	closed   bool
-	closedAt time.Time
-	history  []Event
-	maxHist  int
+	id         string
+	mu         sync.RWMutex
+	subs       map[uint64]chan Event
+	nextSub    uint64
+	done       chan struct{}
+	closed     bool
+	closedAt   time.Time
+	history    []Event
+	maxHist    int
+	latestOnly bool
 }
 
 type Subscription struct {
@@ -40,11 +41,21 @@ func NewHub() *Hub {
 }
 
 func (h *Hub) CreateStream(id string) *Stream {
+	return h.createStream(id, false)
+}
+
+// CreateSnapshotStream 进度快照只回放最新状态和结束标记，避免重连时从头播放旧进度。
+func (h *Hub) CreateSnapshotStream(id string) *Stream {
+	return h.createStream(id, true)
+}
+
+func (h *Hub) createStream(id string, latestOnly bool) *Stream {
 	val, _ := h.streams.LoadOrStore(id, &Stream{
-		id:      id,
-		subs:    make(map[uint64]chan Event),
-		done:    make(chan struct{}),
-		maxHist: 200,
+		id:         id,
+		subs:       make(map[uint64]chan Event),
+		done:       make(chan struct{}),
+		maxHist:    200,
+		latestOnly: latestOnly,
 	})
 	return val.(*Stream)
 }
@@ -133,6 +144,9 @@ func (s *Stream) Publish(event Event) {
 }
 
 func (s *Stream) publishLocked(event Event) {
+	if s.latestOnly && event.Data != "[DONE]" {
+		s.history = s.history[:0]
+	}
 	if s.maxHist > 0 {
 		s.history = append(s.history, event)
 		if len(s.history) > s.maxHist {

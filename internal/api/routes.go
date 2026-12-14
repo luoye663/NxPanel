@@ -75,6 +75,7 @@ func (s *Server) setupRoutes() {
 			r.Post("/system/upgrade/check", s.handleUpgradeCheckTrigger)
 			r.Put("/system/upgrade/channel", s.handleUpgradeChannel)
 			r.Post("/system/upgrade/prepare", s.handleUpgradePrepare)
+			r.Get("/system/upgrade/downloads/{attempt_id}/stream", s.handleUpgradeDownloadStream)
 			r.Post("/system/upgrade/cancel", s.handleUpgradeCancel)
 			r.Post("/system/upgrade/activate", s.handleUpgradeActivate)
 			r.Get("/system/metrics/stream", s.handleSystemMetricsStream)

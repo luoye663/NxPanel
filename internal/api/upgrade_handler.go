@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/nxpanel/internal/api/middleware"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
@@ -94,6 +95,20 @@ func (s *Server) handleUpgradePrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordUpgradeAction(r, "upgrade_prepare", request.Version, "")
 	s.handleUpgradeCheck(w, r)
+}
+
+func (s *Server) handleUpgradeDownloadStream(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "attempt_id")
+	if len(id) > 64 || s.upgradeSvc == nil {
+		WriteError(w, r, http.StatusNotFound, app.ErrNotFound, "更新下载任务不存在", nil)
+		return
+	}
+	stream := s.upgradeSvc.DownloadStream(id)
+	if stream == nil {
+		WriteError(w, r, http.StatusNotFound, app.ErrNotFound, "更新下载任务不存在或已过期", nil)
+		return
+	}
+	s.serveSSE(w, r, stream, app.ParseDurationOrDefault(s.cfg.API.SSEHeartbeat, 15*time.Second))
 }
 
 func (s *Server) handleUpgradeCancel(w http.ResponseWriter, r *http.Request) {

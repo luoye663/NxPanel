@@ -290,7 +290,7 @@ func (s *Server) startRuntimeServices() {
 	if update.Home() != "" {
 		progress = upgrade.NewProgressJournal(s.cfg.DataDir)
 	}
-	s.upgradeSvc = upgrade.NewServiceWithProgress(s.cfg.Upgrade, progress)
+	s.upgradeSvc = upgrade.NewServiceWithProgress(s.cfg.Upgrade, progress, s.sseHub)
 	if channel, err := s.settingsRepo.Get(upgradeChannelKey); err == nil && channel == "preview" {
 		s.upgradeSvc.SetChannel(channel)
 	}

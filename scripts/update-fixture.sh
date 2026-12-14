@@ -17,7 +17,7 @@ cp "$work/root/trust.pub" "$base/trust.pub"
 export NXPANEL_ROOT_PUBLIC_KEY
 NXPANEL_ROOT_PUBLIC_KEY=$(cat "$base/trust.pub")
 jq -n --arg issued "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" --arg expiry "$(date -u -d '+7 days' +'%Y-%m-%dT%H:%M:%SZ')" \
-    --arg keys "$(cat "$work/keys/trust.pub")" '{version:1,sequence:1,issued_at:$issued,expires_at:$expiry,update_keys:$keys,build_keys:"",modules:[]}' > "$work/policy.json"
+    --arg keys "$(cat "$work/keys/trust.pub")" '{version:1,sequence:1,issued_at:$issued,expires_at:$expiry,update_keys:$keys,catalog_keys:"",build_keys:""}' > "$work/policy.json"
 "$work/trust" -sign "$work/policy.json" -key "$work/root/signing.key" -out "$work/policy"
 cp "$work/policy/"{trust.json,trust.sig} "$base/feed/"
 
