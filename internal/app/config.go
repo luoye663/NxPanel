@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -28,6 +30,8 @@ import (
 
 // Config 是面板的全局配置结构，对应 config.yaml 文件
 type Config struct {
+	mu sync.RWMutex `yaml:"-"`
+
 	// LogLevel 日志级别：debug / info / warn / error
 	LogLevel string `yaml:"log_level"`
 
@@ -964,8 +968,20 @@ func clampIntDefault(value, defaultValue, minValue, maxValue int) int {
 // WriteBack 将当前配置写回配置文件，保留注释和格式
 // 只更新指定的字段，其他内容不变
 func (c *Config) WriteBack() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.ConfigFile == "" {
 		return fmt.Errorf("配置文件路径未设置")
+	}
+
+	var existingMode os.FileMode = 0600
+	var existingUID, existingGID = -1, -1
+	if info, statErr := os.Stat(c.ConfigFile); statErr == nil {
+		existingMode = info.Mode().Perm()
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			existingUID = int(st.Uid)
+			existingGID = int(st.Gid)
+		}
 	}
 
 	data, err := os.ReadFile(c.ConfigFile)
@@ -1020,7 +1036,47 @@ func (c *Config) WriteBack() error {
 		return fmt.Errorf("序列化配置失败: %w", err)
 	}
 
-	return os.WriteFile(c.ConfigFile, buf.Bytes(), 0600)
+	return writeFileAtomicPreserveOwner(c.ConfigFile, buf.Bytes(), existingMode, existingUID, existingGID)
+}
+
+func writeFileAtomicPreserveOwner(path string, content []byte, mode os.FileMode, uid, gid int) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".config-*.yaml.tmp")
+	if err != nil {
+		return fmt.Errorf("创建配置临时文件失败: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("设置配置临时文件权限失败: %w", err)
+	}
+	if uid >= 0 && gid >= 0 {
+		// 非 root 进程或同属主无需提权，失败时保留默认属主继续写入。
+		_ = os.Chown(tmpPath, uid, gid)
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("写入配置临时文件失败: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("刷盘配置临时文件失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("关闭配置临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("原子替换配置文件失败: %w", err)
+	}
+	cleanup = false
+	return nil
 }
 
 func normalizeLoginPath(cfg *Config, writeGeneratedPath bool) {
@@ -1047,20 +1103,31 @@ func normalizeLoginPath(cfg *Config, writeGeneratedPath bool) {
 	}
 }
 
+func (c *Config) NginxSnapshot() NginxConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Nginx
+}
+
 func (c *Config) ReloadFromDisk() error {
-	if c.ConfigFile == "" {
+	c.mu.RLock()
+	configFile := c.ConfigFile
+	c.mu.RUnlock()
+	if configFile == "" {
 		return fmt.Errorf("配置文件路径未设置")
 	}
-	fresh, err := LoadConfig(c.ConfigFile)
+	fresh, err := LoadConfigReadOnly(configFile)
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
 	c.Nginx.Bin = fresh.Nginx.Bin
 	c.Nginx.ConfPath = fresh.Nginx.ConfPath
 	c.Nginx.Version = fresh.Nginx.Version
 	c.Nginx.IncludeInstalled = fresh.Nginx.IncludeInstalled
 	c.Nginx.WebUser = fresh.Nginx.WebUser
 	c.Nginx.WebGroup = fresh.Nginx.WebGroup
+	c.mu.Unlock()
 	return nil
 }
 

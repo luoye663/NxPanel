@@ -3,7 +3,6 @@ package agentclient
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -103,8 +102,9 @@ func (c *Client) nginxModuleAction(ctx context.Context, action string, request n
 		OK   bool               `json:"ok"`
 		Data nginxmodule.Result `json:"data"`
 	}
-	client := Client{token: c.token, httpClient: &http.Client{Transport: c.httpClient.Transport, Timeout: nginxmodule.ActionTimeout + 10*time.Second}}
-	if err := client.postJSON(ctx, "/internal/v1/nginx/modules/"+action, request, &resp); err != nil {
+	reqCtx, cancel := context.WithTimeout(ctx, nginxmodule.ActionTimeout+10*time.Second)
+	defer cancel()
+	if err := c.postJSONRaw(reqCtx, "/internal/v1/nginx/modules/"+action, request, &resp); err != nil {
 		return result, err
 	}
 	if !resp.OK || resp.Data.State != "success" && resp.Data.State != "failed" && resp.Data.State != "needs_attention" {

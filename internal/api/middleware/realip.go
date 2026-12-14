@@ -28,7 +28,7 @@ type trustedProxyState struct {
 var globalTrustedState trustedProxyState
 
 func TrustedRealIP(trustedProxies []string) func(http.Handler) http.Handler {
-	reloadTrustedProxiesLocked(trustedProxies)
+	ReloadTrustedProxies(trustedProxies)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

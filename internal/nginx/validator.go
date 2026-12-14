@@ -11,8 +11,12 @@ package nginx
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 )
+
+var prefixMu sync.RWMutex
 
 // 允许的网站根目录前缀（可通过 SetAllowedRootPrefixes 覆盖）
 var allowedRootPrefixes = []string{
@@ -29,14 +33,20 @@ var allowedLogPrefixes = []string{
 // SetAllowedRootPrefixes 设置允许的网站根目录前缀白名单
 func SetAllowedRootPrefixes(prefixes []string) {
 	if len(prefixes) > 0 {
-		allowedRootPrefixes = prefixes
+		copied := slices.Clone(prefixes)
+		prefixMu.Lock()
+		allowedRootPrefixes = copied
+		prefixMu.Unlock()
 	}
 }
 
 // SetAllowedLogPrefixes 设置允许的日志文件路径前缀白名单
 func SetAllowedLogPrefixes(prefixes []string) {
 	if len(prefixes) > 0 {
-		allowedLogPrefixes = prefixes
+		copied := slices.Clone(prefixes)
+		prefixMu.Lock()
+		allowedLogPrefixes = copied
+		prefixMu.Unlock()
 	}
 }
 
@@ -59,12 +69,15 @@ func ValidateRootPath(path string) error {
 		return fmt.Errorf("网站根目录必须是绝对路径")
 	}
 	clean := filepath.Clean(path)
-	for _, prefix := range allowedRootPrefixes {
+	prefixMu.RLock()
+	prefixes := allowedRootPrefixes
+	prefixMu.RUnlock()
+	for _, prefix := range prefixes {
 		if pathWithinPrefix(clean, prefix) {
 			return nil
 		}
 	}
-	return fmt.Errorf("网站根目录必须在以下目录下: %s", strings.Join(allowedRootPrefixes, ", "))
+	return fmt.Errorf("网站根目录必须在以下目录下: %s", strings.Join(prefixes, ", "))
 }
 
 // ValidateLogPath 校验日志文件路径是否合法
@@ -76,12 +89,15 @@ func ValidateLogPath(path string) error {
 		return fmt.Errorf("日志路径必须是绝对路径")
 	}
 	clean := filepath.Clean(path)
-	for _, prefix := range allowedLogPrefixes {
+	prefixMu.RLock()
+	prefixes := allowedLogPrefixes
+	prefixMu.RUnlock()
+	for _, prefix := range prefixes {
 		if pathWithinPrefix(clean, prefix) {
 			return nil
 		}
 	}
-	return fmt.Errorf("日志路径必须在以下目录下: %s", strings.Join(allowedLogPrefixes, ", "))
+	return fmt.Errorf("日志路径必须在以下目录下: %s", strings.Join(prefixes, ", "))
 }
 
 func pathWithinPrefix(path, prefix string) bool {

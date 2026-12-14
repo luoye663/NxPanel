@@ -793,3 +793,87 @@ func TestSiteDeleteCascades(t *testing.T) {
 		t.Error("站点删除后代理配置应被级联删除")
 	}
 }
+
+func TestNullableTextColumnsScanSafely(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	siteRepo := NewSiteRepo(database)
+	if err := siteRepo.Create(&Site{
+		ID: "site_nulls", PrimaryDomain: "nulls.example.com", DomainsJSON: `["nulls.example.com"]`,
+		Status: "enabled", HTTPPort: 80,
+		RootPath: "/www/nulls", IndexFiles: "index.html",
+		AccessLogPath: "/logs/nulls.a", ErrorLogPath: "/logs/nulls.e",
+		ConfigPath: "/c/nulls", EnabledPath: "/e/nulls", RewritePath: "/r/nulls",
+	}); err != nil {
+		t.Fatalf("创建测试站点失败: %v", err)
+	}
+
+	// 1. 维护操作插入 operation 后，OperationRepo.List/GetByID 应正常扫描
+	maintRepo := NewMaintenanceRepo(database)
+	if err := maintRepo.Begin(context.Background(), "site_nulls", true, nil, 0, &Operation{
+		ID: "op_maint_1", Action: "site.maintenance.enable", TargetType: "site", TargetID: "site_nulls",
+		RequestID: "req_1", Message: "开启维护",
+	}); err != nil {
+		t.Fatalf("MaintenanceRepo.Begin 失败: %v", err)
+	}
+	// 同时直接插入一行含显式 NULL 可空列的历史 operation 记录
+	if _, err := database.Exec(`INSERT INTO operations(id, action, target_type, target_id, status, created_at) VALUES('op_null_legacy', 'legacy', 'site', NULL, 'success', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入历史 NULL operation 失败: %v", err)
+	}
+	opRepo := NewOperationRepo(database)
+	if op, err := opRepo.GetByID("op_maint_1"); err != nil || op == nil {
+		t.Fatalf("GetByID(op_maint_1) 失败: op=%v err=%v", op, err)
+	}
+	if op, err := opRepo.GetByID("op_null_legacy"); err != nil || op == nil {
+		t.Fatalf("GetByID(op_null_legacy) 失败: op=%v err=%v", op, err)
+	}
+	ops, total, err := opRepo.List(1, 20, "", "")
+	if err != nil || total < 2 || len(ops) < 2 {
+		t.Fatalf("OperationRepo.List 失败: total=%d len=%d err=%v", total, len(ops), err)
+	}
+
+	// 2. acme_orders 含 NULL 可空文本列
+	if _, err := database.Exec(`INSERT INTO acme_orders(id, site_id, domains_json, challenge_type, email, status, created_at, updated_at) VALUES('ord_null', 'site_nulls', '["nulls.example.com"]', 'http-01', 'a@example.com', 'pending', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入 NULL acme_orders 失败: %v", err)
+	}
+	acmeRepo := NewACMERepo(database)
+	if ord, err := acmeRepo.GetOrderByID("ord_null"); err != nil || ord == nil {
+		t.Fatalf("GetOrderByID(ord_null) 失败: ord=%v err=%v", ord, err)
+	}
+	if ords, err := acmeRepo.ListOrdersBySiteID("site_nulls"); err != nil || len(ords) != 1 {
+		t.Fatalf("ListOrdersBySiteID 失败: len=%d err=%v", len(ords), err)
+	}
+
+	// 3. site_ssl / certificates / site_rewrite / sessions / backups 含 NULL 可空文本列
+	if _, err := database.Exec(`INSERT INTO site_ssl(site_id, enabled, mode, created_at, updated_at) VALUES('site_nulls', 0, 'manual_pem', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入 NULL site_ssl 失败: %v", err)
+	}
+	if sslCfg, err := NewSSLRepo(database).GetBySiteID("site_nulls"); err != nil || sslCfg == nil {
+		t.Fatalf("SSLRepo.GetBySiteID 失败: %v", err)
+	}
+	if _, err := database.Exec(`INSERT INTO certificates(id, name, domains_json, cert_path, key_path, created_at, updated_at) VALUES('cert_null', 'c', '[]', '/c.pem', '/k.pem', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入 NULL certificates 失败: %v", err)
+	}
+	if cert, err := NewCertificateRepo(database).GetByID("cert_null"); err != nil || cert == nil {
+		t.Fatalf("CertificateRepo.GetByID 失败: %v", err)
+	}
+	if _, err := database.Exec(`INSERT INTO site_rewrite(site_id, size_bytes, updated_at) VALUES('site_nulls', 0, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入 NULL site_rewrite 失败: %v", err)
+	}
+	if rw, err := NewRewriteRepo(database).GetBySiteID("site_nulls"); err != nil || rw == nil {
+		t.Fatalf("RewriteRepo.GetBySiteID 失败: %v", err)
+	}
+	if _, err := database.Exec(`INSERT INTO sessions(id, csrf_token_hash, expires_at, created_at, last_seen_at) VALUES('sess_null', 'h', '2099-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入 NULL sessions 失败: %v", err)
+	}
+	if sess, err := NewSessionRepo(database).GetByID("sess_null"); err != nil || sess == nil {
+		t.Fatalf("SessionRepo.GetByID 失败: %v", err)
+	}
+	if _, err := database.Exec(`INSERT INTO backups(id, operation_id, file_path, backup_path, file_existed, created_at) VALUES('bak_null', 'op_maint_1', '/a', '/b', 1, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("插入 NULL backups 失败: %v", err)
+	}
+	if baks, err := NewBackupRepo(database).ListByOperationID("op_maint_1"); err != nil || len(baks) != 1 {
+		t.Fatalf("BackupRepo.ListByOperationID 失败: len=%d err=%v", len(baks), err)
+	}
+}

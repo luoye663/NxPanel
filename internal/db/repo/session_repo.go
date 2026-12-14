@@ -35,7 +35,7 @@ func (r *SessionRepo) Create(s *Session) error {
 func (r *SessionRepo) GetByID(id string) (*Session, error) {
 	s := &Session{}
 	err := r.db.QueryRow(
-		"SELECT id, csrf_token_hash, user_agent, ip, expires_at, created_at, last_seen_at "+
+		"SELECT id, csrf_token_hash, COALESCE(user_agent, ''), COALESCE(ip, ''), expires_at, created_at, last_seen_at "+
 			"FROM sessions WHERE id = ?",
 		id,
 	).Scan(&s.ID, &s.CSRFTokenHash, &s.UserAgent, &s.IP,

@@ -103,16 +103,18 @@ func (s *Server) getAgentInfo(r *http.Request) map[string]any {
 
 // getNginxInfo 从 settings 表获取缓存的 Nginx 信息
 func (s *Server) getNginxInfo() map[string]any {
-	if s.cfg.Nginx.Bin == "" {
+	ng := s.cfg.NginxSnapshot()
+	if ng.Bin == "" {
 		if err := s.cfg.ReloadFromDisk(); err != nil {
 			slog.Debug("从磁盘重读配置失败", "error", err)
 		}
+		ng = s.cfg.NginxSnapshot()
 	}
 
-	bin := s.cfg.Nginx.Bin
-	version := s.cfg.Nginx.Version
-	confPath := s.cfg.Nginx.ConfPath
-	includeOK := s.cfg.Nginx.IncludeInstalled
+	bin := ng.Bin
+	version := ng.Version
+	confPath := ng.ConfPath
+	includeOK := ng.IncludeInstalled
 
 	detected := bin != ""
 	running := false

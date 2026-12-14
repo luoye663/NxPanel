@@ -79,12 +79,19 @@ func (s *Server) handleAccessAnalysisExport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	kind := r.URL.Query().Get("kind")
+	if kind != "paths" && kind != "ips" && kind != "entries" {
+		WriteError(w, r, http.StatusBadRequest, app.ErrBadRequest, "kind 必须是 paths、ips 或 entries", nil)
+		return
+	}
 	filename := fmt.Sprintf("access-analysis-%s-%s.csv", kind, time.Now().UTC().Format("20060102"))
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
-	if err := s.accessAnalysisSvc.ExportCSV(r.Context(), w, kind, chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r)); err != nil {
+	dst := newRollingDeadlineWriter(w, streamChunkWriteTimeout)
+	defer dst.clearDeadline()
+	_ = dst.refresh()
+	if err := s.accessAnalysisSvc.ExportCSV(r.Context(), dst, kind, chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r)); err != nil {
 		// CSV 响应头可能已经写出，因此这里只记录错误到响应体末尾，避免混用 JSON。
-		_, _ = w.Write([]byte("\nexport_error," + err.Error() + "\n"))
+		_, _ = dst.Write([]byte("\nexport_error," + err.Error() + "\n"))
 	}
 }
 

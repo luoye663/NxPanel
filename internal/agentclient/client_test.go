@@ -411,3 +411,70 @@ func TestRPCResponseCompatibility(t *testing.T) {
 		t.Fatalf("未识别事务拒绝: %v", err)
 	}
 }
+
+func TestStreamingDownloadAndLongRPCNotTruncatedByDefaultClientTimeout(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "slow-agent.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("监听 Unix Socket 失败: %v", err)
+	}
+	defer listener.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/internal/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(180 * time.Millisecond):
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"status":"ok"}}`))
+	})
+	mux.HandleFunc("/internal/v1/files/download", func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		for i := 0; i < 4; i++ {
+			_, _ = w.Write([]byte("chunk-"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(45 * time.Millisecond)
+		}
+	})
+	mux.HandleFunc("/internal/v1/backups/site/create", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"path":"/tmp/b.tar.gz","size":12}}`))
+	})
+
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(listener) }()
+	defer srv.Close()
+
+	client := New(socketPath, "tok", 70*time.Millisecond, time.Second, 5*time.Second)
+	defer client.Close()
+
+	// 短控制类 RPC 仍受 defaultTimeout 约束
+	if _, err := client.Health(context.Background()); err == nil {
+		t.Fatal("Health 应在 70ms 默认超时内失败")
+	}
+
+	// 流式下载超过 defaultTimeout 不应被截断
+	resp, err := client.FilesDownload(context.Background(), "/tmp/test.bin")
+	if err != nil {
+		t.Fatalf("FilesDownload 失败: %v", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("读取流式下载失败: %v", err)
+	}
+	if string(data) != "chunk-chunk-chunk-chunk-" {
+		t.Fatalf("流式下载内容被截断: got %q", string(data))
+	}
+
+	// 站点备份等长耗时 RPC 不应被 70ms 默认超时误杀
+	backupResp, err := client.SiteBackupCreate(context.Background(), &SiteBackupCreateRequest{})
+	if err != nil || backupResp.Path != "/tmp/b.tar.gz" {
+		t.Fatalf("SiteBackupCreate 失败: resp=%+v err=%v", backupResp, err)
+	}
+}

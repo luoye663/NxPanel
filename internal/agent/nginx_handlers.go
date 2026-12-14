@@ -72,6 +72,7 @@ func (s *Server) handleNginxDetect(w http.ResponseWriter, r *http.Request) {
 	)
 
 	// 持久化 web_user / web_group。安装脚本旧版本可能误写 root:root，detect 后应按 nginx.conf 修正。
+	s.cfgMu.Lock()
 	if isValidWebUser(result.WebUser) {
 		s.cfg.Nginx.WebUser = result.WebUser
 		s.cfg.Nginx.WebGroup = result.WebGroup
@@ -79,7 +80,8 @@ func (s *Server) handleNginxDetect(w http.ResponseWriter, r *http.Request) {
 	if result.Version != "" {
 		s.cfg.Nginx.Version = result.Version
 	}
-	s.persistConfig()
+	s.persistConfigLocked()
+	s.cfgMu.Unlock()
 
 	writeAgentOK(w, result)
 }
@@ -241,10 +243,12 @@ func (s *Server) handleNginxEnsureInclude(w http.ResponseWriter, r *http.Request
 	// 检查 nginx.conf 是否已包含 include 入口
 	if nginx.CheckIncludeInstalled(confPath) {
 		if s.verifyIncludeLoadedByNginx() {
+			s.cfgMu.Lock()
 			if !s.cfg.Nginx.IncludeInstalled {
 				s.cfg.Nginx.IncludeInstalled = true
-				s.persistConfig()
+				s.persistConfigLocked()
 			}
+			s.cfgMu.Unlock()
 			writeAgentOK(w, EnsureIncludeResponse{
 				Installed: true,
 				Changed:   false,
@@ -268,8 +272,10 @@ func (s *Server) handleNginxEnsureInclude(w http.ResponseWriter, r *http.Request
 		writeAgentError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.cfgMu.Lock()
 	s.cfg.Nginx.IncludeInstalled = true
-	s.persistConfig()
+	s.persistConfigLocked()
+	s.cfgMu.Unlock()
 	writeAgentOK(w, result)
 }
 
@@ -417,6 +423,7 @@ func (s *Server) handleConfigWriteBack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.cfgMu.Lock()
 	for _, f := range req.Fields {
 		switch f.Key {
 		case "api.login_path":
@@ -426,6 +433,7 @@ func (s *Server) handleConfigWriteBack(w http.ResponseWriter, r *http.Request) {
 		case "api.rate_limit.max_failures":
 			n, err := strconv.Atoi(f.Value)
 			if err != nil {
+				s.cfgMu.Unlock()
 				writeAgentError(w, http.StatusBadRequest, "max_failures 无效: "+f.Value)
 				return
 			}
@@ -441,6 +449,7 @@ func (s *Server) handleConfigWriteBack(w http.ResponseWriter, r *http.Request) {
 		case "api.max_sessions":
 			n, err := strconv.Atoi(f.Value)
 			if err != nil {
+				s.cfgMu.Unlock()
 				writeAgentError(w, http.StatusBadRequest, "max_sessions 无效: "+f.Value)
 				return
 			}
@@ -465,6 +474,7 @@ func (s *Server) handleConfigWriteBack(w http.ResponseWriter, r *http.Request) {
 		case "api.captcha.trigger_after_failures":
 			n, err := strconv.Atoi(f.Value)
 			if err != nil {
+				s.cfgMu.Unlock()
 				writeAgentError(w, http.StatusBadRequest, "trigger_after_failures 无效: "+f.Value)
 				return
 			}
@@ -493,8 +503,10 @@ func (s *Server) handleConfigWriteBack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.cfg.WriteBack(); err != nil {
-		writeAgentError(w, http.StatusInternalServerError, "写回配置文件失败: "+err.Error())
+	writeErr := s.cfg.WriteBack()
+	s.cfgMu.Unlock()
+	if writeErr != nil {
+		writeAgentError(w, http.StatusInternalServerError, "写回配置文件失败: "+writeErr.Error())
 		return
 	}
 

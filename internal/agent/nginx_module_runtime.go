@@ -80,14 +80,14 @@ func moduleConfigFile(path string) (*os.File, error) {
 }
 
 func (s *Server) readModuleMain(path string) (string, []byte, error) {
-	if _, err := s.policy.Validate(path); err != nil {
+	if _, err := s.getPolicy().Validate(path); err != nil {
 		return "", nil, err
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := s.policy.Validate(real); err != nil {
+	if _, err := s.getPolicy().Validate(real); err != nil {
 		return "", nil, err
 	}
 	file, err := moduleConfigFile(real)
@@ -181,7 +181,7 @@ func (s *Server) inspectModuleRuntime(ctx context.Context) (moduleRuntime, CmdRe
 			if _, err := trustedRuntimeDir(path); err == nil {
 				return nil
 			}
-			_, err := s.policy.Validate(path)
+			_, err := s.getPolicy().Validate(path)
 			return err
 		}, open: moduleConfigFile, module: func(value string) error {
 			path := absoluteRuntimePath(options.prefix, value)

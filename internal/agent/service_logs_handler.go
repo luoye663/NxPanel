@@ -162,7 +162,7 @@ func (s *Server) handleTaskLogTail(w http.ResponseWriter, r *http.Request) {
 
 	logPath := filepath.Join(s.cfg.TaskLogDir(), req.Name)
 
-	if _, err := s.policy.Validate(logPath); err != nil {
+	if _, err := s.getPolicy().Validate(logPath); err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}
@@ -210,7 +210,7 @@ func (s *Server) handleTaskLogTruncate(w http.ResponseWriter, r *http.Request) {
 
 	logPath := filepath.Join(s.cfg.TaskLogDir(), req.Name)
 
-	if _, err := s.policy.Validate(logPath); err != nil {
+	if _, err := s.getPolicy().Validate(logPath); err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}

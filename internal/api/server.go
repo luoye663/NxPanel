@@ -384,7 +384,7 @@ func (s *Server) setupMiddleware() {
 		s.cfg.API.Ingress.MaxTrackedIPs,
 	)))
 	s.router.Use(middleware.SecurityHeaders)
-	s.router.Use(middleware.MaxBodySizeExcept(2*1024*1024, "/api/v1/files/upload", "/files/upload"))
+	s.router.Use(middleware.MaxBodySizeExcept(2*1024*1024, "/api/v1/files/upload", "/files/upload", "/geoip/database"))
 	s.router.Use(middleware.Recoverer)
 	s.router.Use(chiMiddleware.Logger)
 	s.router.Use(middleware.Authenticate(s.authSvc))
@@ -488,11 +488,11 @@ type nginxConfigRefresher struct {
 }
 
 func (r *nginxConfigRefresher) GetConfPath() string {
-	if r.cfg.Nginx.ConfPath != "" {
-		return r.cfg.Nginx.ConfPath
+	if confPath := r.cfg.NginxSnapshot().ConfPath; confPath != "" {
+		return confPath
 	}
 	if err := r.cfg.ReloadFromDisk(); err != nil {
 		slog.Debug("从磁盘重读配置失败", "error", err)
 	}
-	return r.cfg.Nginx.ConfPath
+	return r.cfg.NginxSnapshot().ConfPath
 }

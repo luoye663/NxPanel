@@ -61,14 +61,61 @@ func (s *Server) handleSiteBackupCreate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleSiteBackupDownload(w http.ResponseWriter, r *http.Request) {
-	path, err := s.policy.Validate(r.URL.Query().Get("path"))
+	path, err := s.getPolicy().Validate(r.URL.Query().Get("path"))
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "备份路径不在白名单内: "+err.Error())
 		return
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeAgentError(w, http.StatusNotFound, "备份文件不存在")
+			return
+		}
+		writeAgentError(w, http.StatusInternalServerError, "打开备份文件失败: "+err.Error())
+		return
+	}
+	defer f.Close()
+
+	stat, err := f.Stat()
+	if err != nil {
+		writeAgentError(w, http.StatusInternalServerError, "获取备份文件信息失败: "+err.Error())
+		return
+	}
+	if stat.IsDir() {
+		writeAgentError(w, http.StatusBadRequest, "不能下载目录")
+		return
+	}
+	limits := s.archiveLimits()
+	maxBytes := s.maxDownloadBytes()
+	if limits.maxArchiveBytes > maxBytes {
+		maxBytes = limits.maxArchiveBytes
+	}
+	if stat.Size() > maxBytes {
+		writeAgentError(w, http.StatusBadRequest, fmt.Sprintf("备份文件过大，最多允许下载 %d MB", maxBytes/(1024*1024)))
+		return
+	}
+
+	filename := strings.Map(func(r rune) rune {
+		if r == '"' || r == '\\' || r == '\n' || r == '\r' {
+			return '_'
+		}
+		return r
+	}, filepath.Base(path))
 	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(path)))
-	http.ServeFile(w, r, path)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", stat.Size()))
+	w.WriteHeader(http.StatusOK)
+
+	timeout := s.downloadTimeout()
+	if limits.timeout > timeout {
+		timeout = limits.timeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	if _, err := copyWithContext(ctx, w, io.LimitReader(f, stat.Size())); err != nil {
+		slog.Warn("站点备份下载中断", "path", path, "error", err)
+	}
 }
 
 func (s *Server) handleSiteBackupRestore(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +137,7 @@ func (s *Server) handleSiteBackupRemove(w http.ResponseWriter, r *http.Request) 
 		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
 		return
 	}
-	path, err := s.policy.Validate(req.BackupPath)
+	path, err := s.getPolicy().Validate(req.BackupPath)
 	if err != nil {
 		writeAgentError(w, http.StatusForbidden, "备份路径不在白名单内: "+err.Error())
 		return
@@ -106,7 +153,7 @@ func (s *Server) createSiteBackup(ctx context.Context, req *SiteBackupCreateRequ
 	if req.SiteID == "" || req.OutputPath == "" || !validSiteBackupType(req.BackupType) {
 		return nil, fmt.Errorf("site_id、backup_type、output_path 不能为空且类型必须合法")
 	}
-	outputPath, err := s.policy.Validate(req.OutputPath)
+	outputPath, err := s.getPolicy().Validate(req.OutputPath)
 	if err != nil {
 		return nil, fmt.Errorf("输出路径不在白名单内: %w", err)
 	}
@@ -201,7 +248,7 @@ func (s *Server) addBackupEntries(ctx context.Context, tw *tar.Writer, req *Site
 		if req.RootPath == "" {
 			return fmt.Errorf("根目录备份需要 root_path")
 		}
-		root, err := s.policy.Validate(req.RootPath)
+		root, err := s.getPolicy().Validate(req.RootPath)
 		if err != nil {
 			return fmt.Errorf("站点根目录不在白名单内: %w", err)
 		}
@@ -240,7 +287,7 @@ func (s *Server) addBackupEntries(ctx context.Context, tw *tar.Writer, req *Site
 }
 
 func (s *Server) addFileToBackup(ctx context.Context, tw *tar.Writer, sourcePath, entryName string, metadata *siteBackupMetadata, budget *archiveBudget) error {
-	path, err := s.policy.Validate(sourcePath)
+	path, err := s.getPolicy().Validate(sourcePath)
 	if err != nil {
 		return fmt.Errorf("备份源路径不在白名单内: %s: %w", sourcePath, err)
 	}
@@ -320,7 +367,7 @@ func (s *Server) restoreSiteBackup(ctx context.Context, req *SiteBackupRestoreRe
 			len(*req.PolicyHTTPConfig) > 64*1024*1024 {
 			return fmt.Errorf("备份恢复的访问策略替换项无效")
 		}
-		target, err := safeRestoreTarget(s.policy, want)
+		target, err := safeRestoreTarget(s.getPolicy(), want)
 		if err != nil {
 			return err
 		}
@@ -330,7 +377,7 @@ func (s *Server) restoreSiteBackup(ctx context.Context, req *SiteBackupRestoreRe
 			return err
 		}
 	}
-	backupPath, err := s.policy.Validate(req.BackupPath)
+	backupPath, err := s.getPolicy().Validate(req.BackupPath)
 	if err != nil {
 		return fmt.Errorf("备份路径不在白名单内: %w", err)
 	}
@@ -487,7 +534,7 @@ func (s *Server) extractSiteBackup(ctx context.Context, backupPath string, req *
 			}
 			continue
 		}
-		cleanTarget, err := safeRestoreTarget(s.policy, target)
+		cleanTarget, err := safeRestoreTarget(s.getPolicy(), target)
 		if err != nil {
 			return err
 		}

@@ -23,7 +23,7 @@ func NewRewriteRepo(db *sql.DB) *RewriteRepo {
 func (r *RewriteRepo) GetBySiteID(siteID string) (*SiteRewrite, error) {
 	sr := &SiteRewrite{}
 	err := r.db.QueryRow(
-		"SELECT site_id, content_hash, size_bytes, updated_at FROM site_rewrite WHERE site_id = ?",
+		"SELECT site_id, COALESCE(content_hash, ''), size_bytes, updated_at FROM site_rewrite WHERE site_id = ?",
 		siteID,
 	).Scan(&sr.SiteID, &sr.ContentHash, &sr.SizeBytes, &sr.UpdatedAt)
 	if err == sql.ErrNoRows {

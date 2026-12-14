@@ -103,7 +103,7 @@ func (s *Server) handleConfigPreflight(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "站点配置超过 16 MiB")
 		return
 	}
-	if _, err := s.policy.Validate(req.SitePath); err != nil {
+	if _, err := s.getPolicy().Validate(req.SitePath); err != nil {
 		writeAgentError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -111,12 +111,12 @@ func (s *Server) handleConfigPreflight(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "主配置路径不能为空")
 		return
 	}
-	if _, err := s.policy.Validate(req.GlobalPath); err != nil {
+	if _, err := s.getPolicy().Validate(req.GlobalPath); err != nil {
 		writeAgentError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	report := configpreflight.Diagnose(ctx, preflightSource{s.policy}, req.SitePath, req.GlobalPath, strings.NewReader(req.Main))
+	report := configpreflight.Diagnose(ctx, preflightSource{s.getPolicy()}, req.SitePath, req.GlobalPath, strings.NewReader(req.Main))
 	writeAgentOK(w, report)
 }

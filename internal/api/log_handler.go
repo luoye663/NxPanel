@@ -58,9 +58,18 @@ func (s *Server) handleLogDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	if contentType := resp.Header.Get("Content-Type"); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	if contentLength := resp.Header.Get("Content-Length"); contentLength != "" {
+		w.Header().Set("Content-Length", contentLength)
+	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	_, _ = io.Copy(w, resp.Body)
+	dst := newRollingDeadlineWriter(w, streamChunkWriteTimeout)
+	defer dst.clearDeadline()
+	_ = dst.refresh()
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(dst, resp.Body)
 }
 
 func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {

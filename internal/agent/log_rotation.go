@@ -216,7 +216,7 @@ func (s *Server) runNginxLogRotation(req NginxLogRotateRunRequest) (LogRotationR
 	if logDir == "" {
 		return LogRotationResult{}, fmt.Errorf("nginx.log_dir 为空，无法执行日志切割")
 	}
-	if _, err := s.policy.Validate(logDir); err != nil {
+	if _, err := s.getPolicy().Validate(logDir); err != nil {
 		return LogRotationResult{}, fmt.Errorf("日志目录不在 Agent 白名单内: %w", err)
 	}
 	maxAge, _ := time.ParseDuration(strings.TrimSpace(req.MaxAge))

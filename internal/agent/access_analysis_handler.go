@@ -27,7 +27,7 @@ func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request
 		writeAgentError(w, http.StatusBadRequest, "path 不能为空")
 		return
 	}
-	if _, err := s.policy.Validate(req.Path); err != nil {
+	if _, err := s.getPolicy().Validate(req.Path); err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}
@@ -61,7 +61,7 @@ func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request
 	}
 	budget := &accessScanBudget{bytesRemaining: req.MaxBytes, linesRemaining: req.MaxLines}
 	for _, path := range paths {
-		if _, err := s.policy.Validate(path); err != nil {
+		if _, err := s.getPolicy().Validate(path); err != nil {
 			continue
 		}
 		cursor := accessanalysis.Cursor{}
@@ -106,7 +106,7 @@ func (s *Server) handleAccessAnalysisFormatDetect(w http.ResponseWriter, r *http
 		writeAgentError(w, http.StatusBadRequest, "path 不能为空")
 		return
 	}
-	if _, err := s.policy.Validate(req.Path); err != nil {
+	if _, err := s.getPolicy().Validate(req.Path); err != nil {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}

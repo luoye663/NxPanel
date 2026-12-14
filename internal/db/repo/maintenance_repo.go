@@ -43,7 +43,14 @@ func (r *MaintenanceRepo) Defaults(ctx context.Context) (*MaintenanceDefaults, e
 }
 
 func insertMaintenanceOperation(ctx context.Context, tx *sql.Tx, op *Operation) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO operations(id,action,target_type,target_id,status,request_id,actor,message,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, op.ID, op.Action, op.TargetType, op.TargetID, "pending", op.RequestID, "admin", op.Message, time.Now().UTC().Format(time.RFC3339))
+	actor := op.Actor
+	if actor == "" {
+		actor = "admin"
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO operations(id,action,target_type,target_id,status,request_id,actor,ip,user_agent,message,error_code,error_message,stderr,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		op.ID, op.Action, op.TargetType, op.TargetID, "pending", op.RequestID, actor, op.IP, op.UserAgent, op.Message, op.ErrorCode, op.ErrorMessage, op.Stderr, time.Now().UTC().Format(time.RFC3339),
+	)
 	return err
 }
 

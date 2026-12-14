@@ -59,7 +59,7 @@ func (r *BackupRepo) CreateMany(ctx context.Context, backups []*Backup) error {
 func (r *BackupRepo) ListByOperationID(operationID string) ([]*Backup, error) {
 	rows, err := r.db.Query(
 		`SELECT id, operation_id, file_path, backup_path,
-			original_sha256, backup_sha256, file_existed, created_at
+			COALESCE(original_sha256, ''), COALESCE(backup_sha256, ''), file_existed, created_at
 		FROM backups WHERE operation_id = ?`,
 		operationID,
 	)

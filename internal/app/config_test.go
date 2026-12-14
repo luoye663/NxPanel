@@ -601,3 +601,52 @@ func TestEnvOverrideParsingCompatibility(t *testing.T) {
 		t.Fatal("环境覆盖的空值、布尔值、列表或数字解析语义发生变化")
 	}
 }
+
+func TestWriteBackAtomicPreservesModeAndConcurrentReload(t *testing.T) {
+	tmpDir := t.TempDir()
+	tmpFile := filepath.Join(tmpDir, "config.yaml")
+	initial := []byte("api:\n  login_path: /nx-testgate\nnginx:\n  bin: /usr/sbin/nginx\n  conf_path: /etc/nginx/nginx.conf\n")
+	if err := os.WriteFile(tmpFile, initial, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tmpFile, 0640); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfigReadOnly(tmpFile)
+	if err != nil {
+		t.Fatalf("LoadConfigReadOnly 失败: %v", err)
+	}
+	cfg.ConfigFile = tmpFile
+
+	done := make(chan struct{})
+	errCh := make(chan error, 8)
+	go func() {
+		defer close(done)
+		for i := 0; i < 10; i++ {
+			if err := cfg.WriteBack(); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	for i := 0; i < 10; i++ {
+		if err := cfg.ReloadFromDisk(); err != nil {
+			t.Fatalf("并发 ReloadFromDisk 失败: %v", err)
+		}
+		_ = cfg.NginxSnapshot()
+	}
+	<-done
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("并发 WriteBack 失败: %v", err)
+	}
+
+	info, err := os.Stat(tmpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0640 {
+		t.Fatalf("WriteBack 后权限被破坏: got %o, want 0640", got)
+	}
+}

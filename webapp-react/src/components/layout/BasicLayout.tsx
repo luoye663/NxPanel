@@ -26,6 +26,11 @@ const menuItems = [
   { path: '/logs', label: '日志', icon: IconSettings },
   { path: '/panel-settings', label: '面板设置', icon: IconPalette },
 ]
+
+export function getActiveMenuItem(pathname: string) {
+  return menuItems.find((item) => item.path === '/' ? pathname === '/' : pathname.startsWith(item.path))
+}
+
 export function BasicLayout() {
   const [opened, { toggle, close }] = useDisclosure()
   const location = useLocation()
@@ -33,7 +38,7 @@ export function BasicLayout() {
   const { branding } = useBranding()
   const systemOverviewQuery = useSystemOverview()
   const systemOverview = systemOverviewQuery.data
-  const activeItem = menuItems.find((item) => item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path))
+  const activeItem = getActiveMenuItem(location.pathname)
   const agentAvailable = systemOverview?.agent.available
   const agentStatusLabel = agentAvailable === undefined ? '未知' : agentAvailable ? '可用' : '不可用'
   const agentStatusColor = agentAvailable === undefined ? 'gray' : agentAvailable ? 'green' : 'red'
@@ -83,7 +88,6 @@ export function BasicLayout() {
         </Group>
 
         {menuItems.map((item) => {
-          const active = item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path)
           const Icon = item.icon
           return (
             <NavLink
@@ -92,7 +96,7 @@ export function BasicLayout() {
               to={item.path}
               label={item.label}
               className="mainNavLink"
-              active={active}
+              active={item === activeItem}
               leftSection={<Icon size={rem(18)} />}
               onClick={close}
               variant="light"

@@ -19,9 +19,9 @@ func (r *SSLRepo) GetBySiteID(siteID string) (*SiteSSL, error) {
 	var enabledInt, forceHTTPSInt, hstsInt int
 
 	err := r.db.QueryRow(
-		`SELECT site_id, enabled, mode, cert_path, key_path,
-			cert_sha256, key_sha256, issuer, subject,
-			not_before, not_after, dns_names_json,
+		`SELECT site_id, enabled, mode, COALESCE(cert_path, ''), COALESCE(key_path, ''),
+			COALESCE(cert_sha256, ''), COALESCE(key_sha256, ''), COALESCE(issuer, ''), COALESCE(subject, ''),
+			not_before, not_after, COALESCE(dns_names_json, ''),
 			force_https, hsts_enabled, cert_store_id,
 			created_at, updated_at
 		FROM site_ssl WHERE site_id = ?`,

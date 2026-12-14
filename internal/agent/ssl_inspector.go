@@ -59,11 +59,11 @@ func (s *Server) handleSSLInspect(w http.ResponseWriter, r *http.Request) {
 		)
 	} else if req.CertPath != "" && req.KeyPath != "" {
 		// 文件路径模式：校验路径白名单后读取文件
-		if _, err := s.policy.Validate(req.CertPath); err != nil {
+		if _, err := s.getPolicy().Validate(req.CertPath); err != nil {
 			writeAgentError(w, http.StatusForbidden, "证书路径不在白名单内: "+err.Error())
 			return
 		}
-		if _, err := s.policy.Validate(req.KeyPath); err != nil {
+		if _, err := s.getPolicy().Validate(req.KeyPath); err != nil {
 			writeAgentError(w, http.StatusForbidden, "私钥路径不在白名单内: "+err.Error())
 			return
 		}
