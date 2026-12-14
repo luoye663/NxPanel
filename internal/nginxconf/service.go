@@ -2,16 +2,15 @@ package nginxconf
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 )
 
 const maxConfSize = 512 * 1024
@@ -107,29 +106,12 @@ func (svc *Service) SaveNginxConf(ctx context.Context, req *SaveNginxConfRequest
 	newHash := nginx.HashContent([]byte(req.Content))
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "nginx.save_conf", TargetType: "system", TargetID: "nginx_conf",
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   "保存 nginx.conf 配置",
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "nginx.save_conf", "system", "nginx_conf", requestID, "保存 nginx.conf 配置"))
 
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes: []agentclient.FileChangeRequest{
-			{
-				Type:          "write",
-				Path:          confPath,
-				ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.Content)),
-				Perm:          0644,
-			},
-		},
-		TestNginx:   true,
-		ReloadNginx: true,
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return nil, app.NewAppError(app.ErrAgentUnavailable, "保存 nginx.conf 失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
+		nginxchange.Write(confPath, []byte(req.Content), 0644),
+	}, true, "保存 nginx.conf 失败: "); err != nil {
+		return nil, err
 	}
 
 	_ = svc.opRepo.UpdateStatus(opID, "success")
@@ -142,18 +124,8 @@ func (svc *Service) SaveNginxConf(ctx context.Context, req *SaveNginxConfRequest
 	}, nil
 }
 
-func (svc *Service) GetNginxParameters(ctx context.Context) (*NginxParametersResponse, error) {
-	confPath, err := svc.getConfPath()
-	if err != nil {
-		return nil, err
-	}
-
-	content, _, err := svc.agent.ReadFile(ctx, confPath)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrAgentUnavailable, "读取 nginx.conf 失败: "+err.Error(), nil)
-	}
-
-	parsed := ParseParameters(string(content))
+func parameterValues(content string) []ParameterValue {
+	parsed := ParseParameters(content)
 	params := make([]ParameterValue, len(ParameterDefs))
 	for i, def := range ParameterDefs {
 		val := parsed[def.Key]
@@ -173,8 +145,22 @@ func (svc *Service) GetNginxParameters(ctx context.Context) (*NginxParametersRes
 		}
 	}
 
+	return params
+}
+
+func (svc *Service) GetNginxParameters(ctx context.Context) (*NginxParametersResponse, error) {
+	confPath, err := svc.getConfPath()
+	if err != nil {
+		return nil, err
+	}
+
+	content, _, err := svc.agent.ReadFile(ctx, confPath)
+	if err != nil {
+		return nil, app.NewAppError(app.ErrAgentUnavailable, "读取 nginx.conf 失败: "+err.Error(), nil)
+	}
+
 	return &NginxParametersResponse{
-		Parameters: params,
+		Parameters: parameterValues(string(content)),
 		ConfPath:   confPath,
 	}, nil
 }
@@ -196,57 +182,20 @@ func (svc *Service) SaveNginxParameters(ctx context.Context, req *SaveNginxParam
 	}
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "nginx.save_parameters", TargetType: "system", TargetID: "nginx_parameters",
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   "修改 Nginx 常用参数",
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "nginx.save_parameters", "system", "nginx_parameters", requestID, "修改 Nginx 常用参数"))
 
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes: []agentclient.FileChangeRequest{
-			{
-				Type:          "write",
-				Path:          confPath,
-				ContentBase64: base64.StdEncoding.EncodeToString([]byte(newContent)),
-				Perm:          0644,
-			},
-		},
-		TestNginx:   true,
-		ReloadNginx: true,
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return nil, app.NewAppError(app.ErrAgentUnavailable, "保存参数失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
+		nginxchange.Write(confPath, []byte(newContent), 0644),
+	}, true, "保存参数失败: "); err != nil {
+		return nil, err
 	}
 
 	_ = svc.opRepo.UpdateStatus(opID, "success")
 	svc.syncWebUserFromConf(ctx, newContent)
 	slog.Info("nginx 常用参数保存成功", "conf_path", confPath, "operation_id", opID)
 
-	parsed := ParseParameters(newContent)
-	params := make([]ParameterValue, len(ParameterDefs))
-	for i, def := range ParameterDefs {
-		val := parsed[def.Key]
-		if val == "" {
-			val = def.Default
-		}
-		params[i] = ParameterValue{
-			Key:          def.Key,
-			Value:        val,
-			DefaultValue: def.Default,
-			Description:  def.Description,
-			Unit:         def.Unit,
-			Group:        def.Group,
-			Tooltip:      def.Tooltip,
-			Options:      def.Options,
-			Clearable:    def.Clearable,
-		}
-	}
-
 	return &SaveNginxParametersResponse{
-		Parameters:  params,
+		Parameters:  parameterValues(newContent),
 		ConfPath:    confPath,
 		OperationID: opID,
 	}, nil

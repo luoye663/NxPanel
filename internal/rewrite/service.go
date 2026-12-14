@@ -14,17 +14,16 @@ package rewrite
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 )
 
 // maxSize 自定义 Location 文件最大大小 256KB
@@ -481,30 +480,13 @@ func (svc *Service) Update(ctx context.Context, siteID string, req *UpdateReques
 
 	// 操作记录
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.update_rewrite", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("保存自定义 Location 站点 %s", site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.update_rewrite", "site", siteID, requestID, fmt.Sprintf("保存自定义 Location 站点 %s", site.PrimaryDomain)))
 
 	// 通过 agent 写入文件
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes: []agentclient.FileChangeRequest{
-			{
-				Type:          "write",
-				Path:          site.RewritePath,
-				ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.Content)),
-				Perm:          0644,
-			},
-		},
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return nil, app.NewAppError(app.ErrAgentUnavailable, "保存自定义 Location 失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
+		nginxchange.Write(site.RewritePath, []byte(req.Content), 0644),
+	}, site.Status == "enabled", "保存自定义 Location 失败: "); err != nil {
+		return nil, err
 	}
 
 	// 更新 DB 元信息

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -267,27 +266,22 @@ func readHeadLines(path string, maxLines, maxLineBytes int) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
+// 普通行借用 reader 的缓冲区，调用方必须在下一次读取前消费。跨块时仅保留
+// 上限内的前缀，但仍读完整行并计入游标，避免把超长行的尾部当成新记录。
 func readBoundedLine(reader *bufio.Reader, maxLineBytes int) ([]byte, int64, bool, error) {
-	line := make([]byte, 0, min(maxLineBytes, 4096))
+	var line []byte
 	var consumed int64
-	oversized := false
 	for {
 		fragment, err := reader.ReadSlice('\n')
 		consumed += int64(len(fragment))
-		if !oversized {
-			remaining := maxLineBytes - len(line)
-			if len(fragment) > remaining {
-				if remaining > 0 {
-					line = append(line, fragment[:remaining]...)
-				}
-				oversized = true
-			} else {
-				line = append(line, fragment...)
+		part := fragment[:min(len(fragment), maxLineBytes-len(line))]
+		if err != bufio.ErrBufferFull {
+			if line == nil {
+				return part, consumed, len(fragment) > maxLineBytes, err
 			}
+			return append(line, part...), consumed, consumed > int64(maxLineBytes), err
 		}
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return line, consumed, oversized, err
-		}
+		line = append(line, part...)
 	}
 }
 

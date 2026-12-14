@@ -98,48 +98,21 @@ func NewWithDefaults(socketPath, token string) *Client {
 //
 // GET /internal/v1/health
 func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
-	var resp AgentResponse
+	var resp rpcResponse
 	if err := c.get(ctx, "/internal/v1/health", &resp); err != nil {
 		return nil, fmt.Errorf("agent 健康检查失败: %w", err)
 	}
 	if !resp.OK {
 		return nil, fmt.Errorf("agent 健康检查返回错误: %s", resp.Error)
 	}
-
-	// 将 resp.Data 解析为 HealthResponse
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析健康检查响应失败: %w", err)
-	}
-	var health HealthResponse
-	if err := json.Unmarshal(data, &health); err != nil {
-		return nil, fmt.Errorf("解析健康检查响应失败: %w", err)
-	}
-	return &health, nil
+	return decodeResult[HealthResponse](resp.Data, "解析健康检查响应失败")
 }
 
 // ApplyTransaction 调用 agent 应用文件事务
 //
 // POST /internal/v1/transactions/apply
 func (c *Client) ApplyTransaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/transactions/apply", req, &resp); err != nil {
-		return nil, fmt.Errorf("文件事务请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("文件事务失败: %s", resp.Error)
-	}
-
-	// 将 resp.Data 解析为 TransactionResponse
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析事务响应失败: %w", err)
-	}
-	var result TransactionResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析事务响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[TransactionResponse](ctx, c, "/internal/v1/transactions/apply", req, "文件事务", "解析事务响应失败")
 }
 
 func IsTransactionRejected(err error) bool {
@@ -156,92 +129,28 @@ func IsTransactionRejected(err error) bool {
 //
 // POST /internal/v1/nginx/detect
 func (c *Client) DetectNginx(ctx context.Context, req *NginxDetectRequest) (*NginxDetectResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/detect", req, &resp); err != nil {
-		return nil, fmt.Errorf("Nginx 检测请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("Nginx 检测失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析检测响应失败: %w", err)
-	}
-	var result NginxDetectResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析检测响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[NginxDetectResponse](ctx, c, "/internal/v1/nginx/detect", req, "Nginx 检测", "解析检测响应失败")
 }
 
 // TestNginx 调用 agent 执行 nginx -t
 //
 // POST /internal/v1/nginx/test
 func (c *Client) TestNginx(ctx context.Context) (*NginxTestResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/test", nil, &resp); err != nil {
-		return nil, fmt.Errorf("nginx -t 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("nginx -t 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析测试响应失败: %w", err)
-	}
-	var result NginxTestResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析测试响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[NginxTestResponse](ctx, c, "/internal/v1/nginx/test", nil, "nginx -t ", "解析测试响应失败")
 }
 
 // ReloadNginx 调用 agent 执行 nginx -s reload
 //
 // POST /internal/v1/nginx/reload
 func (c *Client) ReloadNginx(ctx context.Context, req *NginxReloadRequest) (*NginxReloadResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/reload", req, &resp); err != nil {
-		return nil, fmt.Errorf("nginx reload 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("nginx reload 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 reload 响应失败: %w", err)
-	}
-	var result NginxReloadResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 reload 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[NginxReloadResponse](ctx, c, "/internal/v1/nginx/reload", req, "nginx reload ", "解析 reload 响应失败")
 }
 
 // EnsureInclude 调用 agent 安装 include 入口
 //
 // POST /internal/v1/nginx/ensure-include
 func (c *Client) EnsureInclude(ctx context.Context, req *EnsureIncludeRequest) (*EnsureIncludeResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/ensure-include", req, &resp); err != nil {
-		return nil, fmt.Errorf("安装 include 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("安装 include 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 include 响应失败: %w", err)
-	}
-	var result EnsureIncludeResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 include 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[EnsureIncludeResponse](ctx, c, "/internal/v1/nginx/ensure-include", req, "安装 include ", "解析 include 响应失败")
 }
 
 // ============================================================
@@ -252,46 +161,14 @@ func (c *Client) EnsureInclude(ctx context.Context, req *EnsureIncludeRequest) (
 //
 // POST /internal/v1/ssl/inspect
 func (c *Client) SSLInspect(ctx context.Context, req *SSLInspectRequest) (*SSLInspectResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/ssl/inspect", req, &resp); err != nil {
-		return nil, fmt.Errorf("SSL 证书检查请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("SSL 证书检查失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 SSL 响应失败: %w", err)
-	}
-	var result SSLInspectResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 SSL 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[SSLInspectResponse](ctx, c, "/internal/v1/ssl/inspect", req, "SSL 证书检查", "解析 SSL 响应失败")
 }
 
 // SSLInspectFiles 调用 agent 检查已有 SSL 文件
 //
 // POST /internal/v1/ssl/inspect
 func (c *Client) SSLInspectFiles(ctx context.Context, req *SSLInspectFilesRequest) (*SSLInspectResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/ssl/inspect", req, &resp); err != nil {
-		return nil, fmt.Errorf("SSL 文件检查请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("SSL 文件检查失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 SSL 响应失败: %w", err)
-	}
-	var result SSLInspectResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 SSL 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[SSLInspectResponse](ctx, c, "/internal/v1/ssl/inspect", req, "SSL 文件检查", "解析 SSL 响应失败")
 }
 
 // ============================================================
@@ -302,23 +179,7 @@ func (c *Client) SSLInspectFiles(ctx context.Context, req *SSLInspectFilesReques
 //
 // POST /internal/v1/logs/tail
 func (c *Client) LogTail(ctx context.Context, req *LogTailRequest) (*LogTailResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/tail", req, &resp); err != nil {
-		return nil, fmt.Errorf("日志 tail 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("日志 tail 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析日志 tail 响应失败: %w", err)
-	}
-	var result LogTailResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析日志 tail 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[LogTailResponse](ctx, c, "/internal/v1/logs/tail", req, "日志 tail ", "解析日志 tail 响应失败")
 }
 
 // AccessAnalysisScan 调用 agent 流式扫描 access log，并只返回聚合结果。
@@ -429,211 +290,54 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 // AccessAnalysisFormatDetect 调用 agent 读取少量日志样本并检测格式。
 // POST /internal/v1/logs/access-analysis/format-detect
 func (c *Client) AccessAnalysisFormatDetect(ctx context.Context, req *accessanalysis.AgentFormatDetectRequest) (*accessanalysis.FormatDetectResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/access-analysis/format-detect", req, &resp); err != nil {
-		return nil, fmt.Errorf("访问分析格式检测请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("访问分析格式检测失败: %s", resp.Error)
-	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析访问分析格式检测响应失败: %w", err)
-	}
-	var result accessanalysis.FormatDetectResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析访问分析格式检测响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[accessanalysis.FormatDetectResponse](ctx, c, "/internal/v1/logs/access-analysis/format-detect", req, "访问分析格式检测", "解析访问分析格式检测响应失败")
 }
 
 // LogTruncate 调用 agent 清空日志文件
 //
 // POST /internal/v1/logs/truncate
 func (c *Client) LogTruncate(ctx context.Context, req *LogTruncateRequest) (*LogTruncateResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/truncate", req, &resp); err != nil {
-		return nil, fmt.Errorf("日志 truncate 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("日志 truncate 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析日志 truncate 响应失败: %w", err)
-	}
-	var result LogTruncateResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析日志 truncate 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[LogTruncateResponse](ctx, c, "/internal/v1/logs/truncate", req, "日志 truncate ", "解析日志 truncate 响应失败")
 }
 
 func (c *Client) LogSearch(ctx context.Context, req *LogSearchRequest) (*LogSearchResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/search", req, &resp); err != nil {
-		return nil, fmt.Errorf("日志搜索请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("日志搜索失败: %s", resp.Error)
-	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析日志搜索响应失败: %w", err)
-	}
-	var result LogSearchResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析日志搜索响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[LogSearchResponse](ctx, c, "/internal/v1/logs/search", req, "日志搜索", "解析日志搜索响应失败")
 }
 
 func (c *Client) RotatedLogList(ctx context.Context, req *RotatedLogListRequest) (*RotatedLogListResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/rotated/list", req, &resp); err != nil {
-		return nil, fmt.Errorf("历史日志列表请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("历史日志列表失败: %s", resp.Error)
-	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析历史日志列表失败: %w", err)
-	}
-	var result RotatedLogListResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析历史日志列表失败: %w", err)
-	}
-	return &result, nil
+	return postResult[RotatedLogListResponse](ctx, c, "/internal/v1/logs/rotated/list", req, "历史日志列表", "解析历史日志列表失败")
 }
 
 func (c *Client) RotatedLogTail(ctx context.Context, req *RotatedLogTailRequest) (*LogTailResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/rotated/tail", req, &resp); err != nil {
-		return nil, fmt.Errorf("历史日志 tail 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("历史日志 tail 失败: %s", resp.Error)
-	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析历史日志 tail 响应失败: %w", err)
-	}
-	var result LogTailResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析历史日志 tail 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[LogTailResponse](ctx, c, "/internal/v1/logs/rotated/tail", req, "历史日志 tail ", "解析历史日志 tail 响应失败")
 }
 
 func (c *Client) RotatedLogRemove(ctx context.Context, req *RotatedLogRemoveRequest) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/rotated/remove", req, &resp); err != nil {
-		return fmt.Errorf("删除历史日志请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("删除历史日志失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/logs/rotated/remove", req, "删除历史日志")
 }
 
 func (c *Client) NginxLogRotateRun(ctx context.Context, req *NginxLogRotateRunRequest) (*NginxLogRotateRunResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/logs/rotate-run", req, &resp); err != nil {
-		return nil, fmt.Errorf("Nginx 日志切割请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("Nginx 日志切割失败: %s", resp.Error)
-	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 Nginx 日志切割响应失败: %w", err)
-	}
-	var result NginxLogRotateRunResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 Nginx 日志切割响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[NginxLogRotateRunResponse](ctx, c, "/internal/v1/nginx/logs/rotate-run", req, "Nginx 日志切割", "解析 Nginx 日志切割响应失败")
 }
 
 func (c *Client) LogDownload(ctx context.Context, path string) (*http.Response, error) {
-	u := "http://unix/internal/v1/logs/download?" + url.Values{"path": {path}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, fmt.Errorf("创建日志下载请求失败: %w", err)
-	}
-	req.Header.Set("X-NxPanel-Agent-Token", c.token)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("日志下载请求失败: %w", err)
-	}
-	if resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("agent 日志下载返回 HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	return resp, nil
+	return c.download(ctx, "/internal/v1/logs/download", path, "日志下载")
 }
 
 func (c *Client) SiteBackupCreate(ctx context.Context, req *SiteBackupCreateRequest) (*SiteBackupCreateResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/backups/site/create", req, &resp); err != nil {
-		return nil, fmt.Errorf("站点备份创建请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("站点备份创建失败: %s", resp.Error)
-	}
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析站点备份创建响应失败: %w", err)
-	}
-	var result SiteBackupCreateResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析站点备份创建响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[SiteBackupCreateResponse](ctx, c, "/internal/v1/backups/site/create", req, "站点备份创建", "解析站点备份创建响应失败")
 }
 
 func (c *Client) SiteBackupDownload(ctx context.Context, path string) (*http.Response, error) {
-	u := "http://unix/internal/v1/backups/site/download?" + url.Values{"path": {path}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, fmt.Errorf("创建站点备份下载请求失败: %w", err)
-	}
-	req.Header.Set("X-NxPanel-Agent-Token", c.token)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("站点备份下载请求失败: %w", err)
-	}
-	if resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("agent 站点备份下载返回 HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	return resp, nil
+	return c.download(ctx, "/internal/v1/backups/site/download", path, "站点备份下载")
 }
 
 func (c *Client) SiteBackupRestore(ctx context.Context, req *SiteBackupRestoreRequest) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/backups/site/restore", req, &resp); err != nil {
-		return fmt.Errorf("站点备份恢复请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("站点备份恢复失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/backups/site/restore", req, "站点备份恢复")
 }
 
 func (c *Client) SiteBackupRemove(ctx context.Context, path string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/backups/site/remove", map[string]string{"backup_path": path}, &resp); err != nil {
-		return fmt.Errorf("站点备份删除请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("站点备份删除失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/backups/site/remove", map[string]string{"backup_path": path}, "站点备份删除")
 }
 
 // ============================================================
@@ -644,144 +348,68 @@ func (c *Client) SiteBackupRemove(ctx context.Context, path string) error {
 //
 // GET /internal/v1/files/roots
 func (c *Client) FilesRoots(ctx context.Context) (*FilesRootsResponse, error) {
-	var resp AgentResponse
+	var resp rpcResponse
 	if err := c.get(ctx, "/internal/v1/files/roots", &resp); err != nil {
 		return nil, fmt.Errorf("获取根目录列表失败: %w", err)
 	}
 	if !resp.OK {
 		return nil, fmt.Errorf("获取根目录列表失败: %s", resp.Error)
 	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析根目录列表响应失败: %w", err)
-	}
-	var result FilesRootsResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析根目录列表响应失败: %w", err)
-	}
-	return &result, nil
+	return decodeResult[FilesRootsResponse](resp.Data, "解析根目录列表响应失败")
 }
 
 // FilesList 列出目录内容
 //
 // POST /internal/v1/files/list
 func (c *Client) FilesList(ctx context.Context, path string) (*FilesListResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/list", map[string]string{"path": path}, &resp); err != nil {
-		return nil, fmt.Errorf("列出目录请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("列出目录失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析列表响应失败: %w", err)
-	}
-	var result FilesListResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析列表响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[FilesListResponse](ctx, c, "/internal/v1/files/list", map[string]string{"path": path}, "列出目录", "解析列表响应失败")
 }
 
 // FilesRead 读取文件内容
 //
 // POST /internal/v1/files/read
 func (c *Client) FilesRead(ctx context.Context, path string) (*FilesReadResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/read", map[string]string{"path": path}, &resp); err != nil {
-		return nil, fmt.Errorf("读取文件请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("读取文件失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析读响应失败: %w", err)
-	}
-	var result FilesReadResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析读响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[FilesReadResponse](ctx, c, "/internal/v1/files/read", map[string]string{"path": path}, "读取文件", "解析读响应失败")
 }
 
 // FilesWrite 写入文件内容
 //
 // POST /internal/v1/files/write
 func (c *Client) FilesWrite(ctx context.Context, path, contentBase64 string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/write", map[string]string{
+	return c.postCommand(ctx, "/internal/v1/files/write", map[string]string{
 		"path": path, "content_base64": contentBase64,
-	}, &resp); err != nil {
-		return fmt.Errorf("写入文件请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("写入文件失败: %s", resp.Error)
-	}
-	return nil
+	}, "写入文件")
 }
 
 // FilesRemove 删除文件/目录
 //
 // POST /internal/v1/files/remove
 func (c *Client) FilesRemove(ctx context.Context, paths []string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/remove", map[string]any{"paths": paths}, &resp); err != nil {
-		return fmt.Errorf("删除文件请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("删除文件失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/remove", map[string]any{"paths": paths}, "删除文件")
 }
 
 // FilesMkdir 创建目录
 //
 // POST /internal/v1/files/mkdir
 func (c *Client) FilesMkdir(ctx context.Context, path string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/mkdir", map[string]string{"path": path}, &resp); err != nil {
-		return fmt.Errorf("创建目录请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("创建目录失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/mkdir", map[string]string{"path": path}, "创建目录")
 }
 
 // FilesMove 移动/重命名
 //
 // POST /internal/v1/files/move
 func (c *Client) FilesMove(ctx context.Context, source, dest string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/move", map[string]string{
+	return c.postCommand(ctx, "/internal/v1/files/move", map[string]string{
 		"source": source, "destination": dest,
-	}, &resp); err != nil {
-		return fmt.Errorf("移动文件请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("移动文件失败: %s", resp.Error)
-	}
-	return nil
+	}, "移动文件")
 }
 
 // FilesCopy 批量复制文件/目录到目标目录
 //
 // POST /internal/v1/files/copy
 func (c *Client) FilesCopy(ctx context.Context, paths []string, destDir string) error {
-	var resp AgentResponse
 	req := FilesCopyRequest{Paths: paths, DestDir: destDir}
-	if err := c.postJSON(ctx, "/internal/v1/files/copy", req, &resp); err != nil {
-		return fmt.Errorf("复制文件请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("复制文件失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/copy", req, "复制文件")
 }
 
 // FilesDownload 下载文件（流式），返回 HTTP 响应体
@@ -789,23 +417,7 @@ func (c *Client) FilesCopy(ctx context.Context, paths []string, destDir string) 
 //
 // GET /internal/v1/files/download?path=...
 func (c *Client) FilesDownload(ctx context.Context, path string) (*http.Response, error) {
-	u := "http://unix/internal/v1/files/download?" + url.Values{"path": {path}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, fmt.Errorf("创建下载请求失败: %w", err)
-	}
-	req.Header.Set("X-NxPanel-Agent-Token", c.token)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("下载请求失败: %w", err)
-	}
-	if resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("agent 下载返回 HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	return resp, nil
+	return c.download(ctx, "/internal/v1/files/download", path, "下载")
 }
 
 // FilesArchive 打包下载 ZIP（流式），返回 HTTP 响应体
@@ -836,16 +448,9 @@ func (c *Client) FilesArchive(ctx context.Context, paths []string) (*http.Respon
 //
 // POST /internal/v1/files/upload
 func (c *Client) FilesUpload(ctx context.Context, path, contentBase64 string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/files/upload", map[string]string{
+	return c.postCommand(ctx, "/internal/v1/files/upload", map[string]string{
 		"path": path, "content_base64": contentBase64,
-	}, &resp); err != nil {
-		return fmt.Errorf("上传文件请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("上传文件失败: %s", resp.Error)
-	}
-	return nil
+	}, "上传文件")
 }
 
 // FilesUploadStream streams file content to the Agent as multipart data.
@@ -951,125 +556,51 @@ func (c *Client) FilesUploadWithTimeout(ctx context.Context, path, contentBase64
 //
 // POST /internal/v1/files/chmod
 func (c *Client) FilesChmod(ctx context.Context, path, mode string, recursive bool) error {
-	var resp AgentResponse
 	req := FilesChmodRequest{Path: path, Mode: mode, Recursive: recursive}
-	if err := c.postJSON(ctx, "/internal/v1/files/chmod", req, &resp); err != nil {
-		return fmt.Errorf("修改权限请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("修改权限失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/chmod", req, "修改权限")
 }
 
 // FilesChown 修改文件/目录所有者
 //
 // POST /internal/v1/files/chown
 func (c *Client) FilesChown(ctx context.Context, path, owner, group string, recursive bool) error {
-	var resp AgentResponse
 	req := FilesChownRequest{Path: path, Owner: owner, Group: group, Recursive: recursive}
-	if err := c.postJSON(ctx, "/internal/v1/files/chown", req, &resp); err != nil {
-		return fmt.Errorf("修改所有者请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("修改所有者失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/chown", req, "修改所有者")
 }
 
 // FilesCompress 压缩文件/目录到存档
 //
 // POST /internal/v1/files/compress
 func (c *Client) FilesCompress(ctx context.Context, paths []string, outputPath, format string) error {
-	var resp AgentResponse
 	req := FilesCompressRequest{Paths: paths, OutputPath: outputPath, Format: format}
-	if err := c.postJSON(ctx, "/internal/v1/files/compress", req, &resp); err != nil {
-		return fmt.Errorf("压缩请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("压缩失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/compress", req, "压缩")
 }
 
 // FilesExtract 解压缩存档到目录
 //
 // POST /internal/v1/files/extract
 func (c *Client) FilesExtract(ctx context.Context, archivePath, destDir string) error {
-	var resp AgentResponse
 	req := FilesExtractRequest{ArchivePath: archivePath, DestDir: destDir}
-	if err := c.postJSON(ctx, "/internal/v1/files/extract", req, &resp); err != nil {
-		return fmt.Errorf("解压请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("解压失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/files/extract", req, "解压")
 }
 
 // NginxDump 调用 agent 执行 nginx -T（用于旧站扫描）
 //
 // POST /internal/v1/nginx/dump
 func (c *Client) NginxDump(ctx context.Context, req *NginxDumpRequest) (*NginxDumpResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/dump", req, &resp); err != nil {
-		return nil, fmt.Errorf("nginx -T 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("nginx -T 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 nginx -T 响应失败: %w", err)
-	}
-	var result NginxDumpResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 nginx -T 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[NginxDumpResponse](ctx, c, "/internal/v1/nginx/dump", req, "nginx -T ", "解析 nginx -T 响应失败")
 }
 
 func (c *Client) ReopenNginx(ctx context.Context) (*NginxReopenResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/nginx/reopen", nil, &resp); err != nil {
-		return nil, fmt.Errorf("nginx -s reopen 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("nginx -s reopen 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析 reopen 响应失败: %w", err)
-	}
-	var result NginxReopenResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析 reopen 响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[NginxReopenResponse](ctx, c, "/internal/v1/nginx/reopen", nil, "nginx -s reopen ", "解析 reopen 响应失败")
 }
 
 func (c *Client) ReloadConfig(ctx context.Context) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/config/reload", nil, &resp); err != nil {
-		return fmt.Errorf("配置重载请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("配置重载失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/config/reload", nil, "配置重载")
 }
 
 func (c *Client) WriteBackConfig(ctx context.Context, req *ConfigWriteBackRequest) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/config/write-back", req, &resp); err != nil {
-		return fmt.Errorf("配置回写请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("配置回写失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/config/write-back", req, "配置回写")
 }
 
 // ReadFile 读取文件内容并返回内容和 SHA256 hash
@@ -1098,90 +629,93 @@ func sha256Hex(data []byte) string {
 }
 
 func (c *Client) ServiceLogTail(ctx context.Context, req *ServiceLogRequest) (*LogTailResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/service/tail", req, &resp); err != nil {
-		return nil, fmt.Errorf("服务日志 tail 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("服务日志 tail 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析服务日志响应失败: %w", err)
-	}
-	var result LogTailResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析服务日志响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[LogTailResponse](ctx, c, "/internal/v1/logs/service/tail", req, "服务日志 tail ", "解析服务日志响应失败")
 }
 
 func (c *Client) ServiceLogTruncate(ctx context.Context, service string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/service/truncate", map[string]string{"service": service}, &resp); err != nil {
-		return fmt.Errorf("服务日志清空请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("服务日志清空失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/logs/service/truncate", map[string]string{"service": service}, "服务日志清空")
 }
 
 func (c *Client) TaskLogList(ctx context.Context) (*TaskLogListResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/tasks/list", nil, &resp); err != nil {
-		return nil, fmt.Errorf("任务日志列表请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("任务日志列表失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析任务日志列表失败: %w", err)
-	}
-	var result TaskLogListResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析任务日志列表失败: %w", err)
-	}
-	return &result, nil
+	return postResult[TaskLogListResponse](ctx, c, "/internal/v1/logs/tasks/list", nil, "任务日志列表", "解析任务日志列表失败")
 }
 
 func (c *Client) TaskLogTail(ctx context.Context, req *TaskLogRequest) (*LogTailResponse, error) {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/tasks/tail", req, &resp); err != nil {
-		return nil, fmt.Errorf("任务日志 tail 请求失败: %w", err)
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("任务日志 tail 失败: %s", resp.Error)
-	}
-
-	data, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, fmt.Errorf("解析任务日志响应失败: %w", err)
-	}
-	var result LogTailResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("解析任务日志响应失败: %w", err)
-	}
-	return &result, nil
+	return postResult[LogTailResponse](ctx, c, "/internal/v1/logs/tasks/tail", req, "任务日志 tail ", "解析任务日志响应失败")
 }
 
 func (c *Client) TaskLogTruncate(ctx context.Context, name string) error {
-	var resp AgentResponse
-	if err := c.postJSON(ctx, "/internal/v1/logs/tasks/truncate", map[string]string{"name": name}, &resp); err != nil {
-		return fmt.Errorf("任务日志清空请求失败: %w", err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("任务日志清空失败: %s", resp.Error)
-	}
-	return nil
+	return c.postCommand(ctx, "/internal/v1/logs/tasks/truncate", map[string]string{"name": name}, "任务日志清空")
 }
 
 // ============================================================
 // HTTP 工具方法
 // ============================================================
+
+// 先检查业务状态，再解析 data，避免错误响应中的附加数据掩盖 Agent 的失败原因。
+// 保留原始 JSON，避免经 map[string]any 中转造成大整数精度丢失和重复编码。
+type rpcResponse struct {
+	OK    bool            `json:"ok"`
+	Error string          `json:"error"`
+	Data  json.RawMessage `json:"data"`
+}
+
+func decodeResult[T any](data json.RawMessage, failure string) (*T, error) {
+	var result T
+	// 兼容旧 Agent 成功时省略 data 的响应，与显式 null 一样返回零值。
+	if len(data) != 0 {
+		if err := json.Unmarshal(data, &result); err != nil {
+			return nil, fmt.Errorf("%s: %w", failure, err)
+		}
+	}
+	return &result, nil
+}
+
+func postResult[T any](ctx context.Context, c *Client, path string, in any, operation, decodeFailure string) (*T, error) {
+	var resp rpcResponse
+	if err := c.postJSON(ctx, path, in, &resp); err != nil {
+		return nil, fmt.Errorf("%s请求失败: %w", operation, err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("%s失败: %s", operation, resp.Error)
+	}
+	return decodeResult[T](resp.Data, decodeFailure)
+}
+
+func (c *Client) postCommand(ctx context.Context, path string, in any, operation string) error {
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.postJSON(ctx, path, in, &resp); err != nil {
+		return fmt.Errorf("%s请求失败: %w", operation, err)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s失败: %s", operation, resp.Error)
+	}
+	return nil
+}
+
+// 下载成功后由调用方流式读取并关闭响应体，失败时只读取有界诊断。
+func (c *Client) download(ctx context.Context, endpoint, path, operation string) (*http.Response, error) {
+	u := "http://unix" + endpoint + "?" + url.Values{"path": {path}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("创建%s请求失败: %w", operation, err)
+	}
+	req.Header.Set("X-NxPanel-Agent-Token", c.token)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s请求失败: %w", operation, err)
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, agentErrorBodyMaxBytes))
+		return nil, fmt.Errorf("agent %s返回 HTTP %d: %s", operation, resp.StatusCode, string(body))
+	}
+	return resp, nil
+}
 
 // postJSON 发送 JSON POST 请求
 func (c *Client) postJSON(ctx context.Context, path string, in any, out any) error {

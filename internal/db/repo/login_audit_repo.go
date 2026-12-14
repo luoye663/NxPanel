@@ -111,34 +111,20 @@ func (r *LoginAuditRepo) CountFailuresByIP(ip string, since time.Time) (int, err
 }
 
 func (r *LoginAuditRepo) List(page, pageSize int) ([]*LoginAudit, int, error) {
-	var total int
-	if err := r.db.QueryRow("SELECT COUNT(*) FROM login_audit").Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("查询登录审计总数失败: %w", err)
-	}
+	return queryPage(r.db, "登录审计", "SELECT COUNT(*) FROM login_audit",
+		"SELECT id, username, ip, user_agent, success, failure_reason, captcha_verified, totp_used, created_at FROM login_audit ORDER BY created_at DESC, id DESC", nil, page, pageSize, scanLoginAudit)
+}
 
-	offset := (page - 1) * pageSize
-	rows, err := r.db.Query(
-		"SELECT id, username, ip, user_agent, success, failure_reason, captcha_verified, totp_used, created_at FROM login_audit ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-		pageSize, offset,
-	)
-	if err != nil {
-		return nil, 0, fmt.Errorf("查询登录审计列表失败: %w", err)
+func scanLoginAudit(row scanner) (*LoginAudit, error) {
+	a := &LoginAudit{}
+	var success, captchaVerified, totpUsed int
+	if err := scanFields(row, &a.ID, &a.Username, &a.IP, &a.UserAgent, &success, &a.FailureReason, &captchaVerified, &totpUsed, &a.CreatedAt); err != nil {
+		return nil, err
 	}
-	defer rows.Close()
-
-	var items []*LoginAudit
-	for rows.Next() {
-		a := &LoginAudit{}
-		var success, captchaVerified, totpUsed int
-		if err := rows.Scan(&a.ID, &a.Username, &a.IP, &a.UserAgent, &success, &a.FailureReason, &captchaVerified, &totpUsed, &a.CreatedAt); err != nil {
-			return nil, 0, err
-		}
-		a.Success = success == 1
-		a.CaptchaVerified = captchaVerified == 1
-		a.TOTPUsed = totpUsed == 1
-		items = append(items, a)
-	}
-	return items, total, rows.Err()
+	a.Success = success == 1
+	a.CaptchaVerified = captchaVerified == 1
+	a.TOTPUsed = totpUsed == 1
+	return a, nil
 }
 
 func (r *LoginAuditRepo) DeleteAll() error {

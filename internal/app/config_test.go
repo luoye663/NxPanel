@@ -583,3 +583,21 @@ func TestReloadFromDisk(t *testing.T) {
 		t.Error("IncludeInstalled 应为 true")
 	}
 }
+
+func TestEnvOverrideParsingCompatibility(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.API.Listen = "from-yaml"
+	cfg.API.MaxSessions = 42
+	cfg.API.PublicHealth = true
+	t.Setenv("NXPANEL_API_LISTEN", "")
+	t.Setenv("NXPANEL_API_MAX_SESSIONS", "x")
+	t.Setenv("NXPANEL_API_PUBLIC_HEALTH", "TRUE")
+	t.Setenv("NXPANEL_API_TRUSTED_PROXIES", "a, b,")
+	t.Setenv("NXPANEL_API_INGRESS_REQUEST_RATE", "1.25")
+	t.Setenv("NXPANEL_AGENT_ARCHIVE_MAX_ENTRIES", "4294967296")
+	applyEnvOverrides(cfg)
+	if cfg.API.Listen != "from-yaml" || cfg.API.MaxSessions != 42 || cfg.API.PublicHealth ||
+		strings.Join(cfg.API.TrustedProxies, "|") != "a| b|" || cfg.API.Ingress.RequestRate != 1.25 || cfg.Agent.Archive.MaxEntries != 4294967296 {
+		t.Fatal("环境覆盖的空值、布尔值、列表或数字解析语义发生变化")
+	}
+}

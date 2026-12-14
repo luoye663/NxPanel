@@ -17,37 +17,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/georuntime"
 )
 
-type SiteBackupCreateRequest struct {
-	SiteID        string   `json:"site_id"`
-	PrimaryDomain string   `json:"primary_domain"`
-	BackupType    string   `json:"backup_type"`
-	OutputPath    string   `json:"output_path"`
-	ConfigPaths   []string `json:"config_paths"`
-	RootPath      string   `json:"root_path"`
-	SSLPaths      []string `json:"ssl_paths"`
-}
+type SiteBackupCreateRequest = agentproto.SiteBackupCreateRequest
 
-type SiteBackupCreateResponse struct {
-	Path   string `json:"path"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-}
+type SiteBackupCreateResponse = agentproto.SiteBackupCreateResponse
 
-type SiteBackupRestoreRequest struct {
-	SiteID           string   `json:"site_id"`
-	BackupPath       string   `json:"backup_path"`
-	RestoreConfig    bool     `json:"restore_config"`
-	RestoreRoot      bool     `json:"restore_root"`
-	RestoreSSL       bool     `json:"restore_ssl"`
-	ConfigPaths      []string `json:"config_paths"`
-	RootPath         string   `json:"root_path"`
-	SSLPaths         []string `json:"ssl_paths"`
-	ReloadNginx      bool     `json:"reload_nginx"`
-	PolicyHTTPConfig *string  `json:"policy_http_config,omitempty"`
-}
+type SiteBackupRestoreRequest = agentproto.SiteBackupRestoreRequest
 
 type SiteBackupRemoveRequest struct {
 	BackupPath string `json:"backup_path"`

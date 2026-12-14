@@ -3,22 +3,24 @@ package accesslimit
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
+	"github.com/luoye663/nxpanel/internal/sitequery"
 )
 
 type siteGetter interface {
+	Exists(string) (bool, error)
 	GetByID(id string) (*repo.Site, error)
 }
 
@@ -125,13 +127,7 @@ type CreateAuthAccountRequest struct {
 	Enabled  *bool  `json:"enabled"`
 }
 
-type UpdateAuthAccountRequest struct {
-	Scope    string `json:"scope"`
-	SiteID   string `json:"site_id"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Enabled  *bool  `json:"enabled"`
-}
+type UpdateAuthAccountRequest CreateAuthAccountRequest
 
 type CreateAuthRuleRequest struct {
 	Name       string   `json:"name"`
@@ -140,12 +136,7 @@ type CreateAuthRuleRequest struct {
 	Enabled    *bool    `json:"enabled"`
 }
 
-type UpdateAuthRuleRequest struct {
-	Name       string   `json:"name"`
-	Path       string   `json:"path"`
-	AccountIDs []string `json:"account_ids"`
-	Enabled    *bool    `json:"enabled"`
-}
+type UpdateAuthRuleRequest CreateAuthRuleRequest
 
 type DenyRuleResponse struct {
 	ID               string `json:"id"`
@@ -178,12 +169,7 @@ type CreateDenyRuleRequest struct {
 	Enabled          *bool  `json:"enabled"`
 }
 
-type UpdateDenyRuleRequest struct {
-	Name             string `json:"name"`
-	ExtensionPattern string `json:"extension_pattern"`
-	PathPattern      string `json:"path_pattern"`
-	Enabled          *bool  `json:"enabled"`
-}
+type UpdateDenyRuleRequest CreateDenyRuleRequest
 
 type CreateIPLimitRuleRequest struct {
 	Name     string   `json:"name"`
@@ -192,12 +178,7 @@ type CreateIPLimitRuleRequest struct {
 	Enabled  *bool    `json:"enabled"`
 }
 
-type UpdateIPLimitRuleRequest struct {
-	Name     string   `json:"name"`
-	RuleType string   `json:"rule_type"`
-	IPs      []string `json:"ips"`
-	Enabled  *bool    `json:"enabled"`
-}
+type UpdateIPLimitRuleRequest CreateIPLimitRuleRequest
 
 func authAccountToResponse(a *repo.AuthAccount) *AuthAccountResponse {
 	return &AuthAccountResponse{
@@ -265,12 +246,8 @@ func ipLimitRuleToResponse(r *repo.SiteIPWhitelistRule) *IPLimitRuleResponse {
 
 func (svc *Service) ListAuthAccounts(siteID string) ([]*AuthAccountResponse, error) {
 	if siteID != "" {
-		site, err := svc.siteRepo.GetByID(siteID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		if site == nil {
-			return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
+			return nil, err
 		}
 	}
 	accounts, err := svc.accountRepo.ListForSite(siteID)
@@ -394,12 +371,8 @@ func (svc *Service) DeleteAuthAccount(ctx context.Context, siteID, accountID str
 }
 
 func (svc *Service) ListAuthRules(siteID string) ([]*AuthRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	rules, err := svc.authRuleRepo.ListBySiteID(siteID)
@@ -408,12 +381,15 @@ func (svc *Service) ListAuthRules(siteID string) ([]*AuthRuleResponse, error) {
 	}
 
 	result := make([]*AuthRuleResponse, 0, len(rules))
+	if len(rules) == 0 {
+		return result, nil
+	}
+	groups, err := svc.accountRepo.ByRuleForSite(siteID)
+	if err != nil {
+		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
+	}
 	for _, r := range rules {
-		accounts, err := svc.accountsForAuthRule(r.ID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		result = append(result, authRuleToResponse(r, accounts))
+		result = append(result, authRuleToResponse(r, groups[r.ID]))
 	}
 	return result, nil
 }
@@ -426,14 +402,11 @@ func (svc *Service) CreateAuthRule(ctx context.Context, siteID string, req *Crea
 		return nil, app.NewAppError(app.ErrValidationFailed, err.Error(), nil)
 	}
 
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
+		return nil, err
 	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
-	}
-	accounts, accountIDs, err := svc.validateSelectableAccounts(siteID, req.AccountIDs, true)
+	accounts, accountIDs, err := SelectAccounts(svc.accountRepo, siteID, req.AccountIDs, "请选择至少一个账户")
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +439,7 @@ func (svc *Service) CreateAuthRule(ctx context.Context, siteID string, req *Crea
 		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
 	if err := svc.renderAndApply(ctx, site, requestID, "创建加密访问规则: "+req.Name, map[string]string{
-		htpasswdPath: RenderHtpasswdContent(accountPasswordEntries(accounts)),
+		htpasswdPath: AccountFileContent(accounts),
 	}); err != nil {
 		_ = svc.authRuleRepo.Delete(ruleID)
 		return nil, err
@@ -476,12 +449,9 @@ func (svc *Service) CreateAuthRule(ctx context.Context, siteID string, req *Crea
 }
 
 func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, req *UpdateAuthRuleRequest, requestID string) (*AuthRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, err
 	}
 
 	rule, err := svc.authRuleRepo.GetByID(ruleID)
@@ -512,7 +482,7 @@ func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, r
 	var accountIDs []string
 	if len(req.AccountIDs) > 0 {
 		var err error
-		accounts, accountIDs, err = svc.validateSelectableAccounts(siteID, req.AccountIDs, true)
+		accounts, accountIDs, err = SelectAccounts(svc.accountRepo, siteID, req.AccountIDs, "请选择至少一个账户")
 		if err != nil {
 			return nil, err
 		}
@@ -522,7 +492,7 @@ func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, r
 		if err != nil {
 			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
 		}
-		if len(accountPasswordEntries(accounts)) == 0 {
+		if !hasEnabledAccount(accounts) {
 			return nil, app.NewAppError(app.ErrValidationFailed, "请选择至少一个可用账户", nil)
 		}
 		accountIDs = accountIDsFromAccounts(accounts)
@@ -546,7 +516,7 @@ func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, r
 	}
 
 	if err := svc.renderAndApply(ctx, site, requestID, "更新加密访问规则: "+rule.Name, map[string]string{
-		rule.HtpasswdPath: RenderHtpasswdContent(accountPasswordEntries(accounts)),
+		rule.HtpasswdPath: AccountFileContent(accounts),
 	}); err != nil {
 		_ = svc.authRuleRepo.Update(&oldRule)
 		_ = svc.authRuleRepo.SetAccountIDs(rule.ID, oldAccountIDs)
@@ -557,12 +527,9 @@ func (svc *Service) UpdateAuthRule(ctx context.Context, siteID, ruleID string, r
 }
 
 func (svc *Service) DeleteAuthRule(ctx context.Context, siteID, ruleID string, requestID string) error {
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return err
 	}
 
 	rule, err := svc.authRuleRepo.GetByID(ruleID)
@@ -582,51 +549,23 @@ func (svc *Service) DeleteAuthRule(ctx context.Context, siteID, ruleID string, r
 	svc.ensureAccessLimitPath(site)
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.delete_auth_rule", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("删除加密访问规则: %s 站点 %s", rule.Name, site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.delete_auth_rule", "site", siteID, requestID, fmt.Sprintf("删除加密访问规则: %s 站点 %s", rule.Name, site.PrimaryDomain)))
 
 	accessLimitContent := svc.buildAccessLimitContent(siteID)
 	changes := []agentclient.FileChangeRequest{
-		{
-			Type:          "write",
-			Path:          site.AccessLimitPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(accessLimitContent)),
-			Perm:          0644,
-		},
+		nginxchange.Write(site.AccessLimitPath, []byte(accessLimitContent), 0644),
 		{
 			Type: "remove",
 			Path: htpasswdPath,
 		},
 	}
 
-	svc.maybeInjectAccessLimitMarker(ctx, site, &changes)
-
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes:     changes,
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return app.NewAppError(app.ErrAgentUnavailable, "应用配置失败: "+agentErr.Error(), nil)
-	}
-
-	_ = svc.opRepo.UpdateStatus(opID, "success")
-	return nil
+	return svc.applyAccessChanges(ctx, site, opID, changes)
 }
 
 func (svc *Service) ListDenyRules(siteID string) ([]*DenyRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 
 	rules, err := svc.denyRuleRepo.ListBySiteID(siteID)
@@ -642,12 +581,8 @@ func (svc *Service) ListDenyRules(siteID string) ([]*DenyRuleResponse, error) {
 }
 
 func (svc *Service) ListIPLimitRules(siteID string) ([]*IPLimitRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
-	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+	if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
+		return nil, err
 	}
 	if svc.ipWhitelistRuleRepo == nil {
 		return []*IPLimitRuleResponse{}, nil
@@ -695,12 +630,9 @@ func (svc *Service) CreateDenyRule(ctx context.Context, siteID string, req *Crea
 		}
 	}
 
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, err
 	}
 
 	enabled := true
@@ -737,12 +669,9 @@ func (svc *Service) CreateDenyRule(ctx context.Context, siteID string, req *Crea
 }
 
 func (svc *Service) UpdateDenyRule(ctx context.Context, siteID, ruleID string, req *UpdateDenyRuleRequest, requestID string) (*DenyRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, err
 	}
 
 	rule, err := svc.denyRuleRepo.GetByID(ruleID)
@@ -787,12 +716,9 @@ func (svc *Service) UpdateDenyRule(ctx context.Context, siteID, ruleID string, r
 }
 
 func (svc *Service) DeleteDenyRule(ctx context.Context, siteID, ruleID string, requestID string) error {
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return err
 	}
 
 	rule, err := svc.denyRuleRepo.GetByID(ruleID)
@@ -826,12 +752,9 @@ func (svc *Service) CreateIPLimitRule(ctx context.Context, siteID string, req *C
 	if err != nil {
 		return nil, app.NewAppError(app.ErrValidationFailed, err.Error(), nil)
 	}
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, err
 	}
 	enabled := true
 	if req.Enabled != nil {
@@ -859,12 +782,9 @@ func (svc *Service) CreateIPLimitRule(ctx context.Context, siteID string, req *C
 }
 
 func (svc *Service) UpdateIPLimitRule(ctx context.Context, siteID, ruleID string, req *UpdateIPLimitRuleRequest, requestID string) (*IPLimitRuleResponse, error) {
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return nil, err
 	}
 	rule, err := svc.ipWhitelistRuleRepo.GetByID(ruleID)
 	if err != nil {
@@ -906,12 +826,9 @@ func (svc *Service) UpdateIPLimitRule(ctx context.Context, siteID, ruleID string
 }
 
 func (svc *Service) DeleteIPLimitRule(ctx context.Context, siteID, ruleID string, requestID string) error {
-	site, err := svc.siteRepo.GetByID(siteID)
+	site, err := sitequery.Require(svc.siteRepo, siteID)
 	if err != nil {
-		return app.NewAppError(app.ErrInternalError, err.Error(), nil)
-	}
-	if site == nil {
-		return app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		return err
 	}
 	rule, err := svc.ipWhitelistRuleRepo.GetByID(ruleID)
 	if err != nil {
@@ -1012,12 +929,7 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 	svc.ensureAccessLimitPath(site)
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.update_access_limit", TargetType: "site", TargetID: site.ID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("%s 站点 %s", message, site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.update_access_limit", "site", site.ID, requestID, fmt.Sprintf("%s 站点 %s", message, site.PrimaryDomain)))
 
 	accessLimitContent := svc.buildAccessLimitContent(site.ID)
 
@@ -1027,12 +939,7 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 			Path: filepath.Dir(site.AccessLimitPath),
 			Perm: 0755,
 		},
-		{
-			Type:          "write",
-			Path:          site.AccessLimitPath,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(accessLimitContent)),
-			Perm:          0644,
-		},
+		nginxchange.Write(site.AccessLimitPath, []byte(accessLimitContent), 0644),
 	}
 
 	for path, content := range extraFiles {
@@ -1044,29 +951,24 @@ func (svc *Service) renderAndApply(ctx context.Context, site *repo.Site, request
 			Path: filepath.Dir(path),
 			Perm: 0755,
 		})
-		changes = append(changes, agentclient.FileChangeRequest{
-			Type:          "write",
-			Path:          path,
-			ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
-			Perm:          0644,
-		})
+		changes = append(changes, nginxchange.Write(path, []byte(content), 0644))
 	}
 
+	if err := svc.applyAccessChanges(ctx, site, opID, changes); err != nil {
+		return err
+	}
+	slog.Info("访问限制配置已更新", "site_id", site.ID, "operation_id", opID)
+	return nil
+}
+
+func (svc *Service) applyAccessChanges(ctx context.Context, site *repo.Site, opID string, changes []agentclient.FileChangeRequest) error {
 	svc.maybeInjectAccessLimitMarker(ctx, site, &changes)
 
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes:     changes,
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return app.NewAppError(app.ErrAgentUnavailable, "应用配置失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, changes, site.Status == "enabled", "应用配置失败: "); err != nil {
+		return err
 	}
 
 	_ = svc.opRepo.UpdateStatus(opID, "success")
-	slog.Info("访问限制配置已更新", "site_id", site.ID, "operation_id", opID)
 	return nil
 }
 
@@ -1084,12 +986,7 @@ func (svc *Service) maybeInjectAccessLimitMarker(ctx context.Context, site *repo
 		slog.Warn("注入 ACCESS-LIMIT marker 失败", "site_id", site.ID, "error", injectErr)
 		return
 	}
-	*changes = append(*changes, agentclient.FileChangeRequest{
-		Type:          "write",
-		Path:          site.ConfigPath,
-		ContentBase64: base64.StdEncoding.EncodeToString(patched),
-		Perm:          0644,
-	})
+	*changes = append(*changes, nginxchange.Write(site.ConfigPath, patched, 0644))
 }
 
 func cleanExtensionPattern(raw string) string {
@@ -1132,7 +1029,12 @@ func accountSummary(accounts []*repo.AuthAccount) string {
 	return strings.Join(usernames, ", ")
 }
 
-func accountPasswordEntries(accounts []*repo.AuthAccount) []string {
+func hasEnabledAccount(accounts []*repo.AuthAccount) bool {
+	return slices.ContainsFunc(accounts, func(a *repo.AuthAccount) bool { return a.Enabled })
+}
+
+// AccountFileContent 只让启用中的账户进入 Nginx 认证文件。
+func AccountFileContent(accounts []*repo.AuthAccount) string {
 	entries := make([]string, 0, len(accounts))
 	for _, account := range accounts {
 		if !account.Enabled {
@@ -1140,7 +1042,7 @@ func accountPasswordEntries(accounts []*repo.AuthAccount) []string {
 		}
 		entries = append(entries, account.PasswordHash)
 	}
-	return entries
+	return RenderHtpasswdContent(entries)
 }
 
 func accountIDsFromAccounts(accounts []*repo.AuthAccount) []string {
@@ -1188,12 +1090,8 @@ func (svc *Service) buildAccountFromRequest(currentSiteID, excludeID, scope, sit
 		}
 	}
 	if scope == "site" {
-		site, err := svc.siteRepo.GetByID(siteID)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		if site == nil {
-			return nil, app.NewAppError(app.ErrNotFound, "站点不存在", nil)
+		if err := sitequery.RequireExists(svc.siteRepo, siteID); err != nil {
+			return nil, err
 		}
 	}
 	enabled := true
@@ -1210,7 +1108,8 @@ func (svc *Service) buildAccountFromRequest(currentSiteID, excludeID, scope, sit
 	return &repo.AuthAccount{Scope: scope, SiteID: siteID, Username: username, PasswordHash: passwordHash, Enabled: enabled}, nil
 }
 
-func (svc *Service) validateSelectableAccounts(siteID string, accountIDs []string, requireEnabled bool) ([]*repo.AuthAccount, []string, error) {
+// SelectAccounts 校验新选择的账户。旧规则重放单独处理已禁用账户，不能套用新建时的约束。
+func SelectAccounts(store *repo.AuthAccountRepo, siteID string, accountIDs []string, emptyMessage string) ([]*repo.AuthAccount, []string, error) {
 	seen := make(map[string]struct{}, len(accountIDs))
 	ids := make([]string, 0, len(accountIDs))
 	for _, raw := range accountIDs {
@@ -1225,9 +1124,9 @@ func (svc *Service) validateSelectableAccounts(siteID string, accountIDs []strin
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		return nil, nil, app.NewAppError(app.ErrValidationFailed, "请选择至少一个账户", nil)
+		return nil, nil, app.NewAppError(app.ErrValidationFailed, emptyMessage, nil)
 	}
-	accounts, err := svc.accountRepo.ListByIDs(ids)
+	accounts, err := store.ListByIDs(ids)
 	if err != nil {
 		return nil, nil, app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
@@ -1238,7 +1137,7 @@ func (svc *Service) validateSelectableAccounts(siteID string, accountIDs []strin
 		if !accountVisibleForSite(account, siteID) {
 			return nil, nil, app.NewAppError(app.ErrValidationFailed, "包含不可用于当前站点的账户", nil)
 		}
-		if requireEnabled && !account.Enabled {
+		if !account.Enabled {
 			return nil, nil, app.NewAppError(app.ErrValidationFailed, "不能选择已禁用账户", nil)
 		}
 	}
@@ -1360,14 +1259,14 @@ func (svc *Service) refreshAccountReferences(ctx context.Context, account *repo.
 		if err != nil {
 			return app.NewAppError(app.ErrInternalError, err.Error(), nil)
 		}
-		if len(accountPasswordEntries(accounts)) == 0 {
+		if !hasEnabledAccount(accounts) {
 			return app.NewAppError(app.ErrValidationFailed, "该操作会导致加密访问规则没有可用账户，请先调整引用关系", nil)
 		}
 		if rule.HtpasswdPath == "" {
 			rule.HtpasswdPath = authRuleHtpasswdPath(svc.panelDir, rule.ID)
 		}
 		if err := svc.renderAndApply(ctx, site, requestID, "更新账户引用: "+account.Username, map[string]string{
-			rule.HtpasswdPath: RenderHtpasswdContent(accountPasswordEntries(accounts)),
+			rule.HtpasswdPath: AccountFileContent(accounts),
 		}); err != nil {
 			return err
 		}
@@ -1395,7 +1294,7 @@ func (svc *Service) refreshAccountReferences(ctx context.Context, account *repo.
 			proxy.AuthHtpasswdPath = proxyHtpasswdPath(svc.panelDir, proxy.ID)
 			_ = svc.proxyRepo.Update(proxy)
 		}
-		if len(accountPasswordEntries(accounts)) == 0 {
+		if !hasEnabledAccount(accounts) {
 			return app.NewAppError(app.ErrValidationFailed, "该操作会导致反向代理没有可用账户，请先调整引用关系", nil)
 		}
 		site, err := svc.siteRepo.GetByID(proxy.SiteID)
@@ -1406,19 +1305,12 @@ func (svc *Service) refreshAccountReferences(ctx context.Context, account *repo.
 			continue
 		}
 		opID := app.NewOperationID()
-		_ = svc.opRepo.Create(&repo.Operation{ID: opID, Action: "site.update_proxy_auth", TargetType: "site", TargetID: site.ID, Status: "pending", RequestID: requestID, Actor: "admin", Message: "更新反向代理访问账户", CreatedAt: time.Now().UTC().Format(time.RFC3339)})
-		_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-			OperationID: opID,
-			Changes: []agentclient.FileChangeRequest{
-				{Type: "mkdir", Path: filepath.Dir(proxy.AuthHtpasswdPath), Perm: 0755},
-				{Type: "write", Path: proxy.AuthHtpasswdPath, ContentBase64: base64.StdEncoding.EncodeToString([]byte(RenderHtpasswdContent(accountPasswordEntries(accounts)))), Perm: 0644},
-			},
-			TestNginx:   true,
-			ReloadNginx: site.Status == "enabled",
-		})
-		if agentErr != nil {
-			_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-			return app.NewAppError(app.ErrAgentUnavailable, "应用反代访问账户失败: "+agentErr.Error(), nil)
+		_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.update_proxy_auth", "site", site.ID, requestID, "更新反向代理访问账户"))
+		if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
+			{Type: "mkdir", Path: filepath.Dir(proxy.AuthHtpasswdPath), Perm: 0755},
+			nginxchange.Write(proxy.AuthHtpasswdPath, []byte(AccountFileContent(accounts)), 0644),
+		}, site.Status == "enabled", "应用反代访问账户失败: "); err != nil {
+			return err
 		}
 		_ = svc.opRepo.UpdateStatus(opID, "success")
 	}

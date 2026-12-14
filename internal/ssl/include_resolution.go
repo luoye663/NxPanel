@@ -19,7 +19,7 @@ func dependencyHash(checks []FileChange) string {
 	return nginxpatch.Hash(text.String())
 }
 
-func (svc *Service) resolveCertificate(ctx context.Context, content, domain string) (nginxpatch.CertificateReference, []FileChange, error) {
+func (svc *Service) resolveCertificate(ctx context.Context, index *nginxpatch.CertificateIndex) (nginxpatch.CertificateReference, []FileChange, error) {
 	dump, err := svc.agent.NginxDump(ctx)
 	if err != nil {
 		return nginxpatch.CertificateReference{}, nil, fmt.Errorf("cannot inspect expanded TLS configuration through Agent")
@@ -27,12 +27,12 @@ func (svc *Service) resolveCertificate(ctx context.Context, content, domain stri
 	if err := nginxpatch.ValidateCertificateRuntime(dump); err != nil {
 		return nginxpatch.CertificateReference{}, nil, err
 	}
-	paths, err := nginxpatch.CertificateIncludes(content, domain)
+	paths, err := index.Includes()
 	if err != nil {
 		return nginxpatch.CertificateReference{}, nil, err
 	}
 	seen := map[string]bool{}
-	total := len(content)
+	total := index.Size()
 	var checks []FileChange
 	for len(paths) > 0 {
 		path := paths[0]
@@ -52,14 +52,15 @@ func (svc *Service) resolveCertificate(ctx context.Context, content, domain stri
 		if total > nginxpatch.MaxConfigBytes {
 			return nginxpatch.CertificateReference{}, nil, fmt.Errorf("include graph exceeds configuration size budget")
 		}
-		more, err := nginxpatch.InspectIncludeFragment(string(data))
+		fragment := string(data)
+		more, err := nginxpatch.InspectIncludeFragment(fragment)
 		if err != nil {
 			return nginxpatch.CertificateReference{}, nil, err
 		}
 		paths = append(paths, more...)
-		checks = append(checks, FileChange{Type: "check", Path: path, FollowSymlink: true, ExpectedHash: nginxpatch.Hash(string(data))})
+		checks = append(checks, FileChange{Type: "check", Path: path, FollowSymlink: true, ExpectedHash: nginxpatch.Hash(fragment)})
 	}
-	ref := nginxpatch.InspectResolvedCertificate(content, domain)
+	ref := index.InspectResolved()
 	if ref.ReadOnlyReason != "" {
 		return ref, nil, fmt.Errorf("%s", ref.ReadOnlyReason)
 	}

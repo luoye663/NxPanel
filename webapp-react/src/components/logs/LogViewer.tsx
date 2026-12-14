@@ -15,14 +15,14 @@ interface LogViewerProps {
 export function LogViewer({ lines, truncated = false, loading = false, emptyText = '暂无日志内容', autoScroll = false, height = 600 }: LogViewerProps) {
   const viewportRef = useRef<HTMLDivElement>(null)
   // 后端仍按请求返回日志；这里仅限制 DOM 渲染尾部行数，避免超长日志拖慢浏览器。
-  const visibleLines = lines.slice(-MAX_RENDER_LINES)
+  const visibleLines = lines.length > MAX_RENDER_LINES ? lines.slice(-MAX_RENDER_LINES) : lines
   const clientTruncated = lines.length > visibleLines.length
 
   useEffect(() => {
     if (!autoScroll || !viewportRef.current) return
     // 实时追踪时自动滚动到尾部，让最新日志始终可见。
     viewportRef.current.scrollTo({ top: viewportRef.current.scrollHeight, behavior: 'smooth' })
-  }, [autoScroll, visibleLines.length])
+  }, [autoScroll, lines])
 
   return (
     <Box className="logViewerShell">

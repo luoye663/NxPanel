@@ -3,8 +3,10 @@
 package agent
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/luoye663/nxpanel/internal/nginxmodule"
@@ -45,5 +47,22 @@ func TestProductionModuleRedirectsAreConstrained(t *testing.T) {
 		if err := moduleCatalogClient.CheckRedirect(&http.Request{URL: address}, nil); err != http.ErrUseLastResponse {
 			t.Errorf("module store must not follow redirects: %v", err)
 		}
+	}
+}
+
+func TestProductionModuleDisablesDevUninstallFallbacks(t *testing.T) {
+	official := moduleSource{}
+	testSource := moduleSource{test: true}
+	if managed, source, ok := devCrossSourceManaged(official, moduleRuntime{conf: []byte(testSource.includeBlock() + "events {}\n")}); ok || managed != nil || source.test {
+		t.Fatalf("production build enabled cross-source dev uninstall: ok=%v source=%+v", ok, source)
+	}
+	digest := strings.Repeat("a", 64)
+	offer := moduleOffer{
+		module:  nginxmodule.GeoIP2Module(),
+		managed: managedModule{path: testSource.assetPath(nginxmodule.GeoIP2, digest), symbol: nginxmodule.Symbol},
+	}
+	sentinel := errors.New("receipt missing")
+	if _, err := devFallbackUninstallOffer(t.Context(), testSource, &offer, nginxmodule.Target{}, sentinel); !errors.Is(err, sentinel) {
+		t.Fatalf("production build allowed fallback uninstall: %v", err)
 	}
 }

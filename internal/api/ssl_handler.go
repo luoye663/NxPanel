@@ -26,12 +26,7 @@ func (s *Server) handleSSLGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.sslSvc.Get(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // handleSSLManualPEM 上传 PEM 证书并启用 SSL

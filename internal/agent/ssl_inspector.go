@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/ssl"
 )
 
@@ -31,15 +32,7 @@ type sslInspectRequest struct {
 }
 
 // sslInspectResponse SSL 检查响应
-type sslInspectResponse struct {
-	Subject    string   `json:"subject"`
-	Issuer     string   `json:"issuer"`
-	NotBefore  string   `json:"not_before"`
-	NotAfter   string   `json:"not_after"`
-	DNSNames   []string `json:"dns_names"`
-	CertSHA256 string   `json:"cert_sha256"`
-	KeySHA256  string   `json:"key_sha256,omitempty"`
-}
+type sslInspectResponse = agentproto.SSLInspectResponse
 
 // handleSSLInspect 处理 SSL 证书检查请求
 func (s *Server) handleSSLInspect(w http.ResponseWriter, r *http.Request) {

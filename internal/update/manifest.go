@@ -165,6 +165,8 @@ func selectUpdateAsset(manifest Manifest) (Manifest, Asset, error) {
 	return manifest, selected, nil
 }
 
+var ErrPackageIntegrity = errors.New("update archive size or digest mismatch")
+
 func CopyPackage(dst io.Writer, src io.Reader, asset Asset) error {
 	hash := sha256.New()
 	written, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(src, asset.Size+1))
@@ -172,7 +174,7 @@ func CopyPackage(dst io.Writer, src io.Reader, asset Asset) error {
 		return err
 	}
 	if written != asset.Size || hex.EncodeToString(hash.Sum(nil)) != asset.SHA256 {
-		return errors.New("update archive size or digest mismatch")
+		return ErrPackageIntegrity
 	}
 	return nil
 }

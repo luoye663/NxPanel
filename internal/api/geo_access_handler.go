@@ -24,11 +24,7 @@ func (s *Server) handleGeoIPSettingsGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := s.geoAccessSvc.GetSettings()
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleGeoIPSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
@@ -39,11 +35,7 @@ func (s *Server) handleGeoIPSettingsUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result, err := s.geoAccessSvc.UpdateSettings(r.Context(), req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleGeoIPStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
@@ -74,11 +66,7 @@ func (s *Server) handleGeoIPUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.geoAccessSvc.UpdateDatabase(r.Context(), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleGeoIPMigrate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
@@ -89,11 +77,7 @@ func (s *Server) handleGeoIPMigrate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.geoAccessSvc.GetStatus()
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleGeoIPDatabaseUpload(w http.ResponseWriter, r *http.Request) {
@@ -112,11 +96,7 @@ func (s *Server) handleGeoIPDatabaseUpload(w http.ResponseWriter, r *http.Reques
 	}
 	defer file.Close()
 	result, err := s.geoAccessSvc.InstallDatabase(r.Context(), io.LimitReader(file, 65*1024*1024), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func geoSiteID(r *http.Request) string { return strings.TrimSpace(chi.URLParam(r, "site_id")) }
 func (s *Server) handleSiteGeoAccessGet(w http.ResponseWriter, r *http.Request) {
@@ -124,11 +104,7 @@ func (s *Server) handleSiteGeoAccessGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := s.geoAccessSvc.GetSiteAccess(geoSiteID(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleSiteGeoAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
@@ -139,44 +115,28 @@ func (s *Server) handleSiteGeoAccessUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result, err := s.geoAccessSvc.UpdateSiteAccess(r.Context(), geoSiteID(r), req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleSiteGeoAccessEnable(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
 		return
 	}
 	result, err := s.geoAccessSvc.EnableSite(r.Context(), geoSiteID(r), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleSiteGeoAccessDisable(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
 		return
 	}
 	result, err := s.geoAccessSvc.DisableSite(r.Context(), geoSiteID(r), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleSiteGeoRuleList(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
 		return
 	}
 	result, err := s.geoAccessSvc.ListRules(geoSiteID(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleSiteGeoRuleCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
@@ -202,11 +162,7 @@ func (s *Server) handleSiteGeoRuleUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result, err := s.geoAccessSvc.UpdateRule(r.Context(), geoSiteID(r), chi.URLParam(r, "rule_id"), req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 func (s *Server) handleSiteGeoRuleDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.requireGeoAccess(w, r) {
@@ -228,9 +184,5 @@ func (s *Server) handleSiteGeoRuleReorder(w http.ResponseWriter, r *http.Request
 		return
 	}
 	result, err := s.geoAccessSvc.ReorderRules(r.Context(), geoSiteID(r), req.RuleIDs, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/upload"
 )
@@ -31,29 +32,15 @@ type FilesListRequest struct {
 	Path string `json:"path"`
 }
 
-type FileEntry struct {
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
-	IsDir   bool   `json:"is_dir"`
-	Mode    string `json:"mode"`
-	Owner   string `json:"owner"`
-	Group   string `json:"group"`
-}
+type FileEntry = agentproto.FileEntry
 
-type FilesListResponse struct {
-	Entries []FileEntry `json:"entries"`
-}
+type FilesListResponse = agentproto.FilesListResponse
 
 type FilesReadRequest struct {
 	Path string `json:"path"`
 }
 
-type FilesReadResponse struct {
-	ContentBase64 string `json:"content_base64"`
-	Size          int64  `json:"size"`
-	Encoding      string `json:"encoding"`
-}
+type FilesReadResponse = agentproto.FilesReadResponse
 
 type FilesWriteRequest struct {
 	Path          string `json:"path"`
@@ -78,33 +65,22 @@ type FilesUploadRequest struct {
 	ContentBase64 string `json:"content_base64"`
 }
 
-type FilesChmodRequest struct {
-	Path      string `json:"path"`
-	Mode      string `json:"mode"`
-	Recursive bool   `json:"recursive"`
-}
+type FilesChmodRequest = agentproto.FilesChmodRequest
 
-type FilesChownRequest struct {
-	Path      string `json:"path"`
-	Owner     string `json:"owner"`
-	Group     string `json:"group"`
-	Recursive bool   `json:"recursive"`
-}
+type FilesChownRequest = agentproto.FilesChownRequest
 
-type FilesCompressRequest struct {
-	Paths      []string `json:"paths"`
-	OutputPath string   `json:"output_path"`
-	Format     string   `json:"format"`
-}
+type FilesCompressRequest = agentproto.FilesCompressRequest
 
-type FilesExtractRequest struct {
-	ArchivePath string `json:"archive_path"`
-	DestDir     string `json:"dest_dir"`
-}
+type FilesExtractRequest = agentproto.FilesExtractRequest
 
-type FilesCopyRequest struct {
-	Paths   []string `json:"paths"`
-	DestDir string   `json:"dest_dir"`
+type FilesCopyRequest = agentproto.FilesCopyRequest
+
+func decodeFileRequest(w http.ResponseWriter, r *http.Request, req any) bool {
+	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
+		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+		return false
+	}
+	return true
 }
 
 // ============================================================
@@ -113,8 +89,7 @@ type FilesCopyRequest struct {
 
 func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 	var req FilesListRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -131,12 +106,16 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := FilesListResponse{Entries: make([]FileEntry, 0, len(entries))}
+	names := fileOwners{users: make(map[uint32]string), groups: make(map[uint32]string)}
 	for _, e := range entries {
+		if r.Context().Err() != nil {
+			return
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		owner, group := lookupOwnerGroup(info)
+		owner, group := names.lookup(info)
 		resp.Entries = append(resp.Entries, FileEntry{
 			Name:    e.Name(),
 			Size:    info.Size(),
@@ -157,8 +136,7 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesRead(w http.ResponseWriter, r *http.Request) {
 	var req FilesReadRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -204,8 +182,7 @@ func (s *Server) handleFilesWrite(w http.ResponseWriter, r *http.Request) {
 	s.transactionMu.Lock()
 	defer s.transactionMu.Unlock()
 	var req FilesWriteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -248,8 +225,7 @@ func (s *Server) handleFilesWrite(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesRemove(w http.ResponseWriter, r *http.Request) {
 	var req FilesRemoveRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -284,8 +260,7 @@ func (s *Server) handleFilesRemove(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 	var req FilesMkdirRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -313,8 +288,7 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesMove(w http.ResponseWriter, r *http.Request) {
 	var req FilesMoveRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -348,8 +322,7 @@ func (s *Server) handleFilesMove(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesCopy(w http.ResponseWriter, r *http.Request) {
 	var req FilesCopyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -697,8 +670,7 @@ func isNetworkTimeout(err error) bool {
 
 func (s *Server) handleFilesChmod(w http.ResponseWriter, r *http.Request) {
 	var req FilesChmodRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -778,8 +750,7 @@ func resolveGroup(name string) (int, error) {
 
 func (s *Server) handleFilesChown(w http.ResponseWriter, r *http.Request) {
 	var req FilesChownRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -841,8 +812,7 @@ func (s *Server) handleFilesChown(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFilesCompress(w http.ResponseWriter, r *http.Request) {
 	var req FilesCompressRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -919,8 +889,7 @@ func compressToTarGz(paths []string, outputPath string) error {
 
 func (s *Server) handleFilesExtract(w http.ResponseWriter, r *http.Request) {
 	var req FilesExtractRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
+	if !decodeFileRequest(w, r, &req) {
 		return
 	}
 
@@ -1064,21 +1033,38 @@ func (s *Server) applyWebOwner(path string) {
 	}
 }
 
-func lookupOwnerGroup(fi os.FileInfo) (string, string) {
-	if stat, ok := fi.Sys().(*syscall.Stat_t); ok {
-		uid := strconv.FormatUint(uint64(stat.Uid), 10)
-		gid := strconv.FormatUint(uint64(stat.Gid), 10)
-		owner := uid
-		group := gid
-		if u, err := user.LookupId(uid); err == nil {
+// 只在本次目录请求内复用系统查询结果。限制不同 ID 数量，避免目录条目过多时缓存持续增长。
+type fileOwners struct {
+	users, groups map[uint32]string
+}
+
+func (c fileOwners) lookup(fi os.FileInfo) (string, string) {
+	stat, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", ""
+	}
+	const maxIDs = 256
+	owner, ok := c.users[stat.Uid]
+	if !ok {
+		owner = strconv.FormatUint(uint64(stat.Uid), 10)
+		if u, err := user.LookupId(owner); err == nil {
 			owner = u.Username
 		}
-		if g, err := user.LookupGroupId(gid); err == nil {
+		if len(c.users) < maxIDs {
+			c.users[stat.Uid] = owner
+		}
+	}
+	group, ok := c.groups[stat.Gid]
+	if !ok {
+		group = strconv.FormatUint(uint64(stat.Gid), 10)
+		if g, err := user.LookupGroupId(group); err == nil {
 			group = g.Name
 		}
-		return owner, group
+		if len(c.groups) < maxIDs {
+			c.groups[stat.Gid] = group
+		}
 	}
-	return "", ""
+	return owner, group
 }
 
 func detectContentType(filename string) string {

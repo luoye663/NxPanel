@@ -181,3 +181,23 @@ func contextWithCancel(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Cleanup(cancel)
 	return ctx, cancel
 }
+
+func TestLogStreamReplayAndRelease(t *testing.T) {
+	s := newSSETestServer(1, time.Second)
+	for _, from := range []string{"tail", "end"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		// 取消后仍可检查首批回放，不必等待轮询定时器。
+		cancel()
+		w := httptest.NewRecorder()
+		s.streamLog(w, httptest.NewRequest("GET", "/stream?from="+from, nil).WithContext(ctx), func() ([]string, error) {
+			return []string{"one", "two\nquoted"}, nil
+		})
+		want := ""
+		if from == "tail" {
+			want = "event: line\ndata: {\"line\":\"one\"}\n\nevent: line\ndata: {\"line\":\"two\\nquoted\"}\n\n"
+		}
+		if got := w.Body.String(); got != want || len(s.sseSlots) != 0 {
+			t.Fatalf("%s: %q slots=%d", from, got, len(s.sseSlots))
+		}
+	}
+}

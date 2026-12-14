@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,5 +166,21 @@ func TestCleanupOldBackups_FilesIgnored(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(tmpDir, "readme.txt")); os.IsNotExist(err) {
 		t.Error("普通文件不应被删除")
+	}
+}
+
+func TestBackupCleanupTaskLogRetention(t *testing.T) {
+	root, logs := t.TempDir(), t.TempDir()
+	now := time.Now()
+	createBackupDir(t, root, "old", "backup", now.Add(-48*time.Hour))
+	createBackupDir(t, root, "recent", "backup", now.Add(-time.Hour))
+	createBackupDir(t, root, "newest", "backup", now)
+	cleanupOldBackupsWithLog(root, 1, 24*time.Hour, logs)
+	data, err := os.ReadFile(filepath.Join(logs, "backup_cleanup.log"))
+	if err != nil || !strings.Contains(string(data), "total=3, removed=1, remaining=2") {
+		t.Fatalf("清理日志: %s %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "old")); !os.IsNotExist(err) || countDirs(t, root) != 2 {
+		t.Fatal("未同时遵守数量和时间限制")
 	}
 }

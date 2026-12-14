@@ -2,17 +2,16 @@ package config
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/db/repo"
 	"github.com/luoye663/nxpanel/internal/nginx"
+	"github.com/luoye663/nxpanel/internal/nginxchange"
 	"github.com/luoye663/nxpanel/internal/nginxpatch"
 )
 
@@ -160,29 +159,12 @@ func (svc *Service) Save(ctx context.Context, siteID string, req *SaveRequest, r
 	newHash := nginx.HashContent([]byte(req.Content))
 
 	opID := app.NewOperationID()
-	_ = svc.opRepo.Create(&repo.Operation{
-		ID: opID, Action: "site.save_config", TargetType: "site", TargetID: siteID,
-		Status: "pending", RequestID: requestID, Actor: "admin",
-		Message:   fmt.Sprintf("保存完整配置 站点 %s", site.PrimaryDomain),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-	})
+	_ = svc.opRepo.Create(nginxchange.Pending(opID, "site.save_config", "site", siteID, requestID, fmt.Sprintf("保存完整配置 站点 %s", site.PrimaryDomain)))
 
-	_, agentErr := svc.agent.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: opID,
-		Changes: []agentclient.FileChangeRequest{
-			{
-				Type:          "write",
-				Path:          site.ConfigPath,
-				ContentBase64: base64.StdEncoding.EncodeToString([]byte(req.Content)),
-				Perm:          0644,
-			},
-		},
-		TestNginx:   true,
-		ReloadNginx: site.Status == "enabled",
-	})
-	if agentErr != nil {
-		_ = svc.opRepo.UpdateError(opID, "failed", app.ErrAgentUnavailable, agentErr.Error(), "")
-		return nil, app.NewAppError(app.ErrAgentUnavailable, "保存配置失败: "+agentErr.Error(), nil)
+	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
+		nginxchange.Write(site.ConfigPath, []byte(req.Content), 0644),
+	}, site.Status == "enabled", "保存配置失败: "); err != nil {
+		return nil, err
 	}
 
 	syncWarnings := syncSiteFromConfig(site, []byte(req.Content))

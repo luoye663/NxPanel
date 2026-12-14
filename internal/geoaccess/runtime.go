@@ -211,7 +211,7 @@ func (s *Service) migrateRuntime(ctx context.Context, settings *repo.GeoIPSettin
 		if previous.Shared && !previous.Legacy {
 			migrated++
 		} else {
-			change, err := s.prepareLegacyMigration(previous, settings, networks)
+			change, err := s.prepareLegacyMigration(ctx, previous, settings, networks)
 			if err != nil {
 				return err
 			}
@@ -253,11 +253,12 @@ func (s *Service) migrateRuntime(ctx context.Context, settings *repo.GeoIPSettin
 	return nil
 }
 
-func (s *Service) prepareLegacyMigration(previous georuntime.Snapshot, settings *repo.GeoIPSettings, networks func() (map[string][]string, error)) (*agentclient.FileChangeRequest, error) {
-	legacy, rules, ipRules, err := s.legacyRenderData()
-	if err != nil || len(legacy) == 0 {
+func (s *Service) prepareLegacyMigration(ctx context.Context, previous georuntime.Snapshot, settings *repo.GeoIPSettings, networks func() (map[string][]string, error)) (*agentclient.FileChangeRequest, error) {
+	data, err := s.repo.LoadLegacyGeo(ctx)
+	if err != nil || len(data.Settings) == 0 {
 		return nil, err
 	}
+	legacy, rules, ipRules := data.Settings, data.Rules, data.IPs
 	for _, setting := range legacy {
 		if setting.ApplyStatus != "applied" || setting.AppliedHash == "" || setting.DesiredHash != setting.AppliedHash {
 			return nil, nil
@@ -288,31 +289,6 @@ func (s *Service) prepareLegacyMigration(previous georuntime.Snapshot, settings 
 	change := fileWrite(next.GlobalPath, next.GlobalContent, 0644)
 	change.ExpectedHash = previous.Hash
 	return &change, nil
-}
-
-func (s *Service) legacyRenderData() ([]*repo.SiteGeoSettings, map[string][]*repo.SiteGeoRule, map[string][]*repo.SiteIPWhitelistRule, error) {
-	settings, err := s.repo.ListEnabledSiteSettings()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	legacy := make([]*repo.SiteGeoSettings, 0, len(settings))
-	rules := make(map[string][]*repo.SiteGeoRule)
-	ipRules := make(map[string][]*repo.SiteIPWhitelistRule)
-	for _, setting := range settings {
-		if s.policyManaged != nil && s.policyManaged(setting.SiteID) {
-			continue
-		}
-		legacy = append(legacy, setting)
-		rules[setting.SiteID], err = s.repo.ListRules(setting.SiteID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		ipRules[setting.SiteID], err = s.ipRules.ListBySiteID(setting.SiteID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	return legacy, rules, ipRules, nil
 }
 
 func (s *Service) applyRuntime(ctx context.Context, files map[string]georuntime.Snapshot, databasePath string, changes []agentclient.FileChangeRequest, migration bool, requestID string) error {

@@ -2,8 +2,8 @@ import { Alert, Anchor, Badge, Button, Group, Loader, Modal, Select, Stack, Text
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { geoAccessKeys } from '@/api/geoAccess'
-import { getNginxModuleJob, getNginxModulePreflight, getNginxModuleReleases, getNginxModules, installNginxModule, requestNginxModuleBuild, uninstallNginxModule } from '@/api/nginx'
-import type { NginxModule } from '@/api/nginx'
+import { getNginxModuleJob, getNginxModulePreflight, getNginxModuleReleases, getNginxModules, installNginxModule, requestNginxModuleBuild, switchNginxModule, uninstallNginxModule } from '@/api/nginx'
+import type { NginxModule, NginxModuleJob } from '@/api/nginx'
 import { ErrorAlert } from '@/components/common/ErrorAlert'
 import { SectionCard } from '@/components/common/SectionCard'
 import { confirmDanger } from '@/utils/confirm'
@@ -34,15 +34,20 @@ export function NginxModulesTab() {
   })
   const current = job.data ?? (currentID || latest?.state !== 'pending' ? latest : undefined)
   const moduleName = list.data?.modules.find((module) => module.id === current?.module_id)?.name || current?.module_id
-  const operation = current?.action === 'uninstall' ? '卸载' : '安装'
+  const operation = current ? { install: '安装', switch: '切换版本', uninstall: '卸载' }[current.action] : '操作'
   const pending = !!currentID && (!job.data || job.data.state === 'pending')
-  const change = useMutation({ mutationFn: ({ id, tag, confirmation }: { id: string; tag?: string; confirmation: string }) => tag
-    ? installNginxModule(id, tag, confirmation) : uninstallNginxModule(id, confirmation),
+  const change = useMutation({
+    mutationFn: ({ id, tag, confirmation, action }: { id: string; tag?: string; confirmation: string; action: NginxModuleJob['action'] }) => {
+      if (action === 'uninstall') return uninstallNginxModule(id, confirmation)
+      if (!tag) throw new Error('请选择目标版本')
+      return action === 'switch' ? switchNginxModule(id, tag, confirmation) : installNginxModule(id, tag, confirmation)
+    },
     onSuccess: (result) => {
       setInstallModule(undefined)
       client.setQueryData<ModuleListing>(modulesKey, (listing) => listing && { ...listing, latest_job: result })
       setJobID(result.id)
-    } })
+    },
+  })
 
   useEffect(() => {
     if (latestPendingID) setJobID((previous) => previous ?? latestPendingID)
@@ -58,6 +63,10 @@ export function NginxModulesTab() {
     setJobID((previous) => previous === completed.id ? undefined : previous)
     void client.invalidateQueries({ queryKey: modulesKey })
     void client.invalidateQueries({ queryKey: geoAccessKeys.status })
+    if (completed.action === 'switch') {
+      void client.invalidateQueries({ queryKey: ['nginx', 'runtime'] })
+      void client.invalidateQueries({ queryKey: ['system', 'overview'] })
+    }
   }, [client, job.data, moduleName, operation])
 
   function confirmUninstall(module: NginxModule) {
@@ -66,7 +75,7 @@ export function NginxModulesTab() {
     confirmDanger({
       title: `卸载 ${module.name}`, confirmLabel: '卸载',
       message: `将移除 ${module.name} 的模块加载配置并平滑重载 Nginx。若 Nginx 配置仍依赖该模块，卸载会被拒绝。${module.id === 'geoip2' ? 'MMDB 和规则数据会保留。' : ''}`,
-      onConfirm: async () => { await change.mutateAsync({ id: module.id, confirmation }) },
+      onConfirm: async () => { await change.mutateAsync({ id: module.id, confirmation, action: 'uninstall' }) },
     })
   }
 
@@ -85,7 +94,7 @@ export function NginxModulesTab() {
       {list.data?.busy && !pending ? <Alert>模块操作或 Nginx 配置检查正在进行。</Alert> : null}
       {list.data?.feed_state === 'online' && !list.data.busy && list.data.modules.length === 0 ? <Text size="sm" c="dimmed">当前目录没有可展示的模块。</Text> : null}
       {job.isError ? <><ErrorAlert error={job.error} title="查询模块任务失败" /><Group><Button size="xs" variant="default" onClick={() => void job.refetch()}>重新查询任务</Button></Group></> : null}
-      {pending ? <Alert title={`正在${operation}${moduleName ? ` ${moduleName}` : '模块'}`}>正在检查依赖、验证配置或等待 Nginx 新 worker 接管。可以离开此页，返回后继续查看。</Alert> : null}
+      {pending ? <Alert title={`正在${operation}${moduleName ? ` ${moduleName}` : '模块'}`}>{current?.action === 'switch' ? '正在验证目标模块、检查配置或等待 Nginx 重启。' : '正在检查依赖、验证配置或等待 Nginx 新 worker 接管。'}可以离开此页，返回后继续查看。</Alert> : null}
       {!pending && (current?.state === 'failed' || current?.state === 'needs_attention') ?
         <Alert color={current.state === 'needs_attention' ? 'yellow' : 'red'} title={`${moduleName || '模块'}：${current.state === 'needs_attention' ? '结果需人工检查' : `${operation}未完成`}`}>{current.message}</Alert> : null}
       {!pending && current?.state !== 'success' && current?.script_detail ? <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>{current.script_detail}</Text> : null}
@@ -98,16 +107,22 @@ export function NginxModulesTab() {
               <Badge color={module.state === 'enabled' ? 'green' : 'blue'}>{labels[module.state]}</Badge>
               {module.state !== 'busy' ? <Badge variant="outline" color="gray">{module.present ? '模块已存在' : '未检测到模块文件'}</Badge> : null}
             </Group>
-            {module.runtime ? <Text size="sm" c="dimmed">{module.runtime}{module.version ? ` · ${module.version}` : ''}</Text> : null}
+            {module.runtime ? <Text size="sm" c="dimmed">{module.runtime}{module.version ? ` · 当前版本 ${module.version}` : ''}</Text> : null}
             {module.reason ? <Text size="sm" style={{ overflowWrap: 'anywhere' }}>{module.reason}</Text> : null}
-            {module.action === 'install' ? <Group><Button disabled={changing} onClick={() => { change.reset(); setInstallModule(module) }}>安装</Button></Group> : null}
-            {module.uninstall_confirmation ? <Group><Button variant="subtle" color="red" disabled={changing} onClick={() => confirmUninstall(module)}>卸载</Button></Group> : null}
+            {module.action || module.uninstall_confirmation ? (
+              <Group gap="xs">
+                {module.action ? <Button disabled={changing} onClick={() => { change.reset(); setInstallModule(module) }}>
+                  {module.action === 'switch' ? '切换版本' : '安装'}
+                </Button> : null}
+                {module.uninstall_confirmation ? <Button variant="subtle" color="red" disabled={changing} onClick={() => confirmUninstall(module)}>卸载</Button> : null}
+              </Group>
+            ) : null}
           </Stack>
         </SectionCard>
       ))}
       {installModule ? <ModuleInstallDialog key={installModule.id} module={installModule} testFeed={!!list.data?.test_feed} busy={changing} submitting={change.isPending}
         error={change.error} onClose={() => setInstallModule(undefined)}
-        onInstall={(tag, confirmation) => change.mutate({ id: installModule.id, tag, confirmation })} /> : null}
+        onInstall={(tag, confirmation) => change.mutate({ id: installModule.id, tag, confirmation, action: installModule.action === 'switch' ? 'switch' : 'install' })} /> : null}
     </Stack>
   )
 }
@@ -128,17 +143,20 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
   onClose: () => void
   onInstall: (tag: string, confirmation: string) => void
 }) {
+  const switching = module.action === 'switch'
+  const currentTag = switching ? module.current_tag : undefined
+  const actionLabel = switching ? '切换版本' : '安装'
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
   const releases = useInfiniteQuery({
     queryKey: ['nginx', 'module-releases', module.id], queryFn: ({ pageParam }) => getNginxModuleReleases(module.id, pageParam),
-    initialPageParam: 1, getNextPageParam: (page) => page.next_page, retry: false, refetchOnWindowFocus: false,
+    initialPageParam: 1, staleTime: 0, getNextPageParam: (page) => page.next_page, retry: false, refetchOnWindowFocus: false,
   })
   const latest = releases.data?.pages[0]?.latest
-  const tag = selectedTag ?? latest
+  const tag = selectedTag ?? (latest !== currentTag ? latest : undefined)
   const tags = [...new Set(releases.data?.pages.flatMap((page) => page.tags) ?? [])]
   const preflight = useQuery({
-    queryKey: ['nginx', 'module-preflight', module.id, tag], queryFn: () => getNginxModulePreflight(module.id, tag!),
-    enabled: !!tag && !releases.isPending, retry: false, refetchOnWindowFocus: false,
+    queryKey: ['nginx', 'module-preflight', module.id, currentTag, tag], queryFn: () => getNginxModulePreflight(module.id, tag!),
+    enabled: !!tag && tag !== currentTag && tags.includes(tag) && !releases.isPending, staleTime: 0, retry: false, refetchOnWindowFocus: false,
     refetchInterval: (query) => {
       const state = query.state.data?.build?.state
       if (state === 'queued' || state === 'building') return 5_000
@@ -150,18 +168,23 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
   const data = preflight.isError ? undefined : preflight.data
   const buildStatus = data?.build
   const buildLabels = { missing: '需构建', pending_approval: '等待管理员审核', queued: '构建排队中', building: '构建中', ready: '已构建', failed: '构建失败', unsupported: '需适配后构建' }
-  const confirmation = data?.confirmation
+  const changed = !!(data?.confirmation || data?.build) && (data?.current_tag !== currentTag || !tag || !tags.includes(tag))
+  const confirmation = changed ? undefined : data?.confirmation
   const runtimeDeps = data?.runtime_deps
   const assetSizeText = formatModuleBytes(data?.asset_size)
 
   return (
-    <Modal opened title={`安装 ${module.name}`} onClose={onClose} closeOnClickOutside={!submitting} closeOnEscape={!submitting} withCloseButton={!submitting}>
+    <Modal opened title={`${module.name} · ${actionLabel}`} onClose={onClose} closeOnClickOutside={!submitting} closeOnEscape={!submitting} withCloseButton={!submitting}>
       <Stack gap="sm">
+        {switching ? <Text size="sm">当前版本 <strong>{currentTag}</strong></Text> : null}
         {releases.isPending ? <Loader size="sm" /> : null}
-        {releases.isError && !tags.length ? <><ErrorAlert error={releases.error} title="无法读取模块 Release" /><Button variant="default" onClick={() => void releases.refetch()}>重试</Button></> : null}
-        {tags.length ? <Select label={testFeed ? '测试版本' : '源码版本'} placeholder="选择要安装的版本" value={tag ?? null}
+        {releases.isError ? <><ErrorAlert error={releases.error} title="无法读取模块 Release" /><Button variant="default" onClick={() => void releases.refetch()}>重试</Button></> : null}
+        {tags.length ? <Select label={switching ? '目标版本' : testFeed ? '测试版本' : '源码版本'} placeholder="请选择目标版本" value={tag ?? null}
           onChange={(value) => { build.reset(); setSelectedTag(value) }} disabled={submitting || build.isPending} searchable allowDeselect={false}
-          data={tags.map((value) => ({ value, label: value === latest ? `${value}（最新正式版）` : value }))} /> : null}
+          data={tags.map((value) => ({
+            value, disabled: value === currentTag,
+            label: value + (value === currentTag ? '（当前版本）' : '') + (value === latest ? '（最新正式版）' : ''),
+          }))} /> : null}
         {!releases.isPending && !releases.isError && !tags.length ? <Text size="sm">{testFeed ? '未找到测试版本。' : '未找到正式源码版本。'}</Text> : null}
         {releases.hasNextPage ? <Button variant="default" disabled={submitting} loading={releases.isFetchingNextPage}
           onClick={() => void releases.fetchNextPage()}>加载更早版本</Button> : null}
@@ -173,8 +196,10 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
             <ErrorAlert error={preflight.error} title="模块预检失败" />
             <Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button>
           </>
+        ) : changed ? (
+          <Alert color="yellow">模块状态或可用版本已变化，请刷新在线目录后重新选择。</Alert>
         ) : confirmation ? (
-          <Alert color="orange" title={`确认安装 ${data?.version || tag}${data?.version && data.version !== tag ? `（${tag}）` : ''}`}>
+          <Alert color="orange" title={switching ? `确认切换 ${currentTag} → ${tag}` : `确认安装 ${data?.version || tag}${data?.version && data.version !== tag ? `（${tag}）` : ''}`}>
             <Stack gap={6}>
               <Text size="sm">
                 <strong>目标环境：</strong>
@@ -203,9 +228,11 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
                   '无额外系统运行库依赖。'
                 )}
               </Text>
-              <Text size="xs" c="dimmed">
-                安装前会再次校验签名并在隔离配置中执行 nginx -t 试载，通过后写入托管配置并平滑重载 Nginx；全程不下载、不执行任何远程脚本。
-              </Text>
+              {switching ? (
+                <Text size="sm">将保留现有站点和模块配置。目标版本试载和配置检查通过后，面板将立即重启 Nginx 或 OpenResty，所有站点可能短暂中断。</Text>
+              ) : (
+                <Text size="xs" c="dimmed">安装前会再次校验签名并在隔离配置中执行 nginx -t 试载，通过后写入托管配置并平滑重载 Nginx。</Text>
+              )}
             </Stack>
           </Alert>
         ) : buildStatus ? (
@@ -214,23 +241,23 @@ function ModuleInstallDialog({ module, testFeed, busy, submitting, error, onClos
               {buildStatus.message}
             </Alert>
             {buildStatus.can_submit && tag ? (
-              <Button variant="light" loading={build.isPending} onClick={() => build.mutate(tag)}>申请构建</Button>
+              <Button variant="light" loading={build.isPending} disabled={busy || releases.isError || preflight.isFetching} onClick={() => build.mutate(tag)}>申请构建</Button>
             ) : null}
             {build.isError ? <ErrorAlert error={build.error} title="构建请求未受理" /> : null}
             <Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button>
           </>
         ) : data?.reason ? (
           <>
-            <Alert color="yellow" title="此版本不可安装">{data.reason}</Alert>
+            <Alert color="yellow" title={switching ? '无法切换至此版本' : '此版本不可安装'}>{data.reason}</Alert>
             <Button variant="default" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>重新检查</Button>
           </>
         ) : null}
 
-        {error ? <ErrorAlert error={error} title="无法开始安装" /> : null}
+        {error ? <ErrorAlert error={error} title={`无法开始${actionLabel}`} /> : null}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose} disabled={submitting}>取消</Button>
-          <Button color="red" loading={submitting} disabled={busy || preflight.isFetching || preflight.isError || !confirmation || !tag}
-            onClick={() => { if (tag && confirmation) onInstall(tag, confirmation) }}>确认安装</Button>
+          <Button color="red" loading={submitting} disabled={busy || releases.isFetching || releases.isError || preflight.isFetching || preflight.isError || !confirmation || !tag}
+            onClick={() => { if (tag && confirmation) onInstall(tag, confirmation) }}>{switching ? '确认切换并重启' : '确认安装'}</Button>
         </Group>
       </Stack>
     </Modal>

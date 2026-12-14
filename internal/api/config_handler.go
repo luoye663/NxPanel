@@ -18,12 +18,7 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.configSvc.Get(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
@@ -39,12 +34,7 @@ func (s *Server) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.configSvc.Save(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleConfigMigrateMarkers(w http.ResponseWriter, r *http.Request) {
@@ -55,10 +45,5 @@ func (s *Server) handleConfigMigrateMarkers(w http.ResponseWriter, r *http.Reque
 	}
 
 	result, err := s.configSvc.MigrateMarkers(r.Context(), siteID, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }

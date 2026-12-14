@@ -16,6 +16,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/luoye663/nxpanel/internal/app"
+	"github.com/luoye663/nxpanel/internal/sse"
 	"github.com/luoye663/nxpanel/internal/update"
 )
 
@@ -35,7 +36,8 @@ type Service struct {
 	feed            string
 	progress        *ProgressJournal
 	candidate       *candidate
-	download        *Download
+	download        *downloadAttempt
+	hub             *sse.Hub
 	root            context.Context
 	closed          bool
 	wg              sync.WaitGroup
@@ -140,10 +142,10 @@ type githubRelease struct {
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 func NewService(cfg app.UpgradeConfig) *Service {
-	return NewServiceWithProgress(cfg, nil)
+	return NewServiceWithProgress(cfg, nil, sse.NewHub())
 }
 
-func NewServiceWithProgress(cfg app.UpgradeConfig, progress *ProgressJournal) *Service {
+func NewServiceWithProgress(cfg app.UpgradeConfig, progress *ProgressJournal, hub *sse.Hub) *Service {
 	interval := app.ParseDurationOrDefault(cfg.CheckInterval, 6*time.Hour)
 	if interval < 1*time.Hour {
 		interval = 1 * time.Hour
@@ -155,6 +157,7 @@ func NewServiceWithProgress(cfg app.UpgradeConfig, progress *ProgressJournal) *S
 		interval: interval,
 		feed:     update.TestFeed(),
 		progress: progress,
+		hub:      hub,
 		channel:  "stable",
 		checking: make(map[string]bool),
 		channels: make(map[string]channelCache),
@@ -214,7 +217,7 @@ func (s *Service) GetStatus() *UpgradeStatus {
 	cp := *s.status
 	cp.Trust = cloneTrustInfo(s.status.Trust)
 	if s.download != nil {
-		progress := *s.download
+		progress := s.download.Download
 		cp.Download = &progress
 	}
 	return &cp

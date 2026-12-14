@@ -24,6 +24,10 @@ export function prepareUpgrade(version: string): Promise<UpgradeStatus> {
   return post('/system/upgrade/prepare', { version })
 }
 
+export function upgradeDownloadStreamURL(attemptID: string): string {
+  return withGatePrefix(`/system/upgrade/downloads/${encodeURIComponent(attemptID)}/stream`)
+}
+
 export function cancelUpgrade(id: string): Promise<UpgradeStatus> {
   return post('/system/upgrade/cancel', { id })
 }

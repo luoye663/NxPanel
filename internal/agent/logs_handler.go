@@ -8,6 +8,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,17 +18,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/luoye663/nxpanel/internal/agentproto"
 )
 
 // logTailRequest 日志 tail 请求
-type logTailRequest struct {
-	Path     string `json:"path"`
-	MaxLines int    `json:"max_lines"`
-	MaxBytes int64  `json:"max_bytes"`
-}
+type logTailRequest = agentproto.LogTailRequest
 
 // logTailResponse 日志 tail 响应
 type logTailResponse struct {
@@ -36,48 +36,19 @@ type logTailResponse struct {
 }
 
 // logTruncateRequest 日志 truncate 请求
-type logTruncateRequest struct {
-	Path string `json:"path"`
-}
+type logTruncateRequest = agentproto.LogTruncateRequest
 
-type logSearchRequest struct {
-	Path          string `json:"path"`
-	Keyword       string `json:"keyword"`
-	MaxBytes      int64  `json:"max_bytes"`
-	MaxLines      int    `json:"max_lines"`
-	CaseSensitive bool   `json:"case_sensitive"`
-}
+type logSearchRequest = agentproto.LogSearchRequest
 
-type logSearchResponse struct {
-	Lines     []string `json:"lines"`
-	Matched   int      `json:"matched"`
-	Truncated bool     `json:"truncated"`
-	MaxBytes  int64    `json:"max_bytes"`
-}
+type logSearchResponse = agentproto.LogSearchResponse
 
-type rotatedLogListRequest struct {
-	BasePath string `json:"base_path"`
-}
+type rotatedLogListRequest = agentproto.RotatedLogListRequest
 
-type rotatedLogTailRequest struct {
-	BasePath string `json:"base_path"`
-	Name     string `json:"name"`
-	MaxLines int    `json:"max_lines"`
-	MaxBytes int64  `json:"max_bytes"`
-}
+type rotatedLogTailRequest = agentproto.RotatedLogTailRequest
 
-type rotatedLogRemoveRequest struct {
-	BasePath string `json:"base_path"`
-	Name     string `json:"name"`
-}
+type rotatedLogRemoveRequest = agentproto.RotatedLogRemoveRequest
 
-type rotatedLogItem struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Size       int64  `json:"size"`
-	ModTime    string `json:"mod_time"`
-	Compressed bool   `json:"compressed"`
-}
+type rotatedLogItem = agentproto.RotatedLogItem
 
 // handleLogTail 读取日志文件尾部
 //
@@ -298,164 +269,150 @@ func (s *Server) handleRotatedLogRemove(w http.ResponseWriter, r *http.Request) 
 	writeAgentOK(w, map[string]any{"ok": true})
 }
 
-// tailFile 从文件末尾倒读指定行数
-//
-// 实现方式：
-//  1. 获取文件大小
-//  2. 读取尾部最多 maxBytes 字节
-//  3. 按换行符分割
-//  4. 取最后 maxLines 行
+// tailFile 从文件末尾倒读指定行数。
 func tailFile(path string, maxLines int, maxBytes int64) ([]string, bool, error) {
 	return tailFileWithLineLimit(path, maxLines, maxBytes, defaultLogLineBytes)
 }
 
-func tailFileWithLineLimit(path string, maxLines int, maxBytes int64, maxLineBytes int) ([]string, bool, error) {
-	if maxLines <= 0 {
-		maxLines = 200
+func logLineCount(n int) int {
+	if n <= 0 {
+		return 200
 	}
-	if maxLines > 1000 {
-		maxLines = 1000
-	}
-	if maxBytes <= 0 {
-		maxBytes = 4 * 1024 * 1024
-	}
-	if maxBytes > maxAgentLimitBytes {
-		// 尾部读取会一次性申请 readSize 大小的 buffer，底层保留绝对上限防止误用。
-		maxBytes = maxAgentLimitBytes
-	}
+	return min(n, 1000)
+}
+
+// 两种读法固定在打开时的文件尾部窗口，追加的数据留给下一次请求。
+func logWindow(path string, limit int64) (*os.File, *io.SectionReader, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []string{}, false, nil
-		}
+		return nil, nil, false, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, false, err
+	}
+	size := info.Size()
+	length := min(size, limit)
+	return f, io.NewSectionReader(f, size-length, length), size >= limit, nil
+}
+
+func logLine(raw []byte, limit int) string {
+	if len(raw) > limit {
+		return string(raw[:limit]) + " ... [truncated]"
+	}
+	return string(raw)
+}
+
+const logBlockSize = 32 << 10
+
+func tailFileWithLineLimit(path string, maxLines int, maxBytes int64, maxLineBytes int) ([]string, bool, error) {
+	maxLines = logLineCount(maxLines)
+	if maxBytes <= 0 {
+		maxBytes = 4 << 20
+	}
+	f, window, truncated, err := logWindow(path, min(maxBytes, maxAgentLimitBytes))
+	if os.IsNotExist(err) {
+		return []string{}, false, nil
+	}
+	if err != nil {
 		return nil, false, err
 	}
 	defer f.Close()
-
-	st, err := f.Stat()
-	if err != nil {
-		return nil, false, err
-	}
-	size := st.Size()
-
-	// 确定读取范围
-	readSize := maxBytes
-	truncated := false
-	if size < readSize {
-		readSize = size
-	} else if size > 0 {
-		truncated = true
-	}
-
-	if readSize == 0 {
-		return []string{}, false, nil
-	}
-
-	// 从文件末尾往前读取
-	buf := make([]byte, readSize)
-	_, err = f.ReadAt(buf, size-readSize)
-	if err != nil && err != io.EOF {
-		return nil, false, fmt.Errorf("读取文件失败: %w", err)
-	}
-
-	// 按换行符分割
-	rawLines := bytes.Split(buf, []byte("\n"))
-
-	// 从后往前收集非空行，最多 maxLines 行
 	lines := make([]string, 0, maxLines)
-	for i := len(rawLines) - 1; i >= 0 && len(lines) < maxLines; i-- {
-		if len(rawLines[i]) == 0 {
-			continue
+	buf := make([]byte, min(window.Size(), logBlockSize))
+	var pending []byte
+	for end := window.Size(); end > 0 && len(lines) < maxLines; {
+		start := max(0, end-logBlockSize)
+		n, err := window.ReadAt(buf[:end-start], start)
+		if err != nil && err != io.EOF {
+			return nil, false, fmt.Errorf("读取文件失败: %w", err)
 		}
-		raw := rawLines[i]
-		if len(raw) > maxLineBytes {
-			raw = append(append([]byte(nil), raw[:maxLineBytes]...), []byte(" ... [truncated]")...)
-			truncated = true
+		buf = append(buf[:n], pending...)
+		block := buf
+		for len(block) > 0 && len(lines) < maxLines {
+			i := bytes.LastIndexByte(block, '\n')
+			if i < 0 && start > 0 {
+				break
+			}
+			raw := block[i+1:]
+			if len(raw) > 0 {
+				truncated = truncated || len(raw) > maxLineBytes
+				lines = append(lines, logLine(raw, maxLineBytes))
+			}
+			block = block[:max(i, 0)]
 		}
-		lines = append(lines, string(raw))
+		// 跨块行只保存最靠近行首的前缀，多留一个字节用于区分刚好达到上限和超长。
+		if start > 0 && len(lines) < maxLines {
+			pending = append(pending[:0], block[:min(len(block), maxLineBytes+1)]...)
+		}
+		end = start
 	}
-
-	// 反转为正序
-	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-		lines[i], lines[j] = lines[j], lines[i]
-	}
-
+	slices.Reverse(lines)
 	return lines, truncated, nil
 }
 
-func searchLogFile(path, keyword string, maxLines int, maxBytes int64, caseSensitive bool) ([]string, int, bool, int64, error) {
-	return searchLogFileWithLineLimit(path, keyword, maxLines, maxBytes, caseSensitive, defaultLogLineBytes)
-}
-
 func searchLogFileWithLineLimit(path, keyword string, maxLines int, maxBytes int64, caseSensitive bool, maxLineBytes int) ([]string, int, bool, int64, error) {
-	if maxLines <= 0 {
-		maxLines = 200
-	}
-	if maxLines > 1000 {
-		maxLines = 1000
-	}
+	maxLines = logLineCount(maxLines)
 	if maxBytes <= 0 {
-		maxBytes = 8 * 1024 * 1024
+		maxBytes = 8 << 20
 	}
-	if maxBytes > 64*1024*1024 {
-		maxBytes = 64 * 1024 * 1024
-	}
+	maxBytes = min(maxBytes, 64<<20)
 	if keyword == "" {
-		lines, truncated, err := tailFile(path, maxLines, maxBytes)
+		lines, truncated, err := tailFileWithLineLimit(path, maxLines, maxBytes, maxLineBytes)
 		return lines, len(lines), truncated, maxBytes, err
 	}
-	f, err := os.Open(path)
+	f, window, truncated, err := logWindow(path, maxBytes)
+	if os.IsNotExist(err) {
+		return []string{}, 0, false, maxBytes, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []string{}, 0, false, maxBytes, nil
-		}
 		return nil, 0, false, maxBytes, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, 0, false, maxBytes, err
-	}
-	readSize := maxBytes
-	truncated := false
-	if st.Size() < readSize {
-		readSize = st.Size()
-	} else if st.Size() > 0 {
-		truncated = true
-	}
-	if readSize == 0 {
-		return []string{}, 0, false, maxBytes, nil
-	}
-	buf := make([]byte, readSize)
-	if _, err := f.ReadAt(buf, st.Size()-readSize); err != nil && err != io.EOF {
-		return nil, 0, false, maxBytes, err
-	}
+	reader := bufio.NewReaderSize(window, int(min(window.Size(), logBlockSize)))
 	needle := []byte(keyword)
 	if !caseSensitive {
 		needle = bytes.ToLower(needle)
 	}
 	result := make([]string, 0, maxLines)
-	for _, raw := range bytes.Split(buf, []byte("\n")) {
-		lineTruncated := false
-		if len(raw) > maxLineBytes {
-			raw = raw[:maxLineBytes]
-			lineTruncated = true
-			truncated = true
+	var lower []byte
+	for {
+		// 额外读取一个字节容纳换行符，超长行只在原有可见前缀中匹配。
+		line, _, _, err := readBoundedLine(reader, maxLineBytes+1)
+		if err != nil && err != io.EOF {
+			return nil, 0, false, maxBytes, err
 		}
-		lineForMatch := raw
+		raw := bytes.TrimSuffix(line, []byte("\n"))
+		truncated = truncated || len(raw) > maxLineBytes
+		match := raw[:min(len(raw), maxLineBytes)]
 		if !caseSensitive {
-			lineForMatch = bytes.ToLower(raw)
+			// 常见 ASCII 日志复用搜索缓冲区，非 ASCII 保留标准库的 Unicode 转换语义。
+			lower = lower[:0]
+			for i, ch := range match {
+				if ch >= 128 {
+					lower = bytes.ToLower(match)
+					break
+				}
+				if ch >= 'A' && ch <= 'Z' {
+					if len(lower) == 0 {
+						lower = append(lower, match...)
+					}
+					lower[i] = ch + 'a' - 'A'
+				}
+			}
+			if len(lower) > 0 {
+				match = lower
+			}
 		}
-		if !bytes.Contains(lineForMatch, needle) {
-			continue
+		if bytes.Contains(match, needle) {
+			result = append(result, logLine(raw, maxLineBytes))
+			if len(result) >= maxLines {
+				truncated = true
+				break
+			}
 		}
-		// 复制匹配行，避免返回字符串长期引用整块读取 buffer。
-		if lineTruncated {
-			raw = append(append([]byte(nil), raw...), []byte(" ... [truncated]")...)
-		}
-		result = append(result, string(append([]byte(nil), raw...)))
-		if len(result) >= maxLines {
-			truncated = true
+		if err == io.EOF {
 			break
 		}
 	}

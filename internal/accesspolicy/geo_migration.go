@@ -44,7 +44,7 @@ func (s *Service) PrepareGeoMigration(ctx context.Context, files map[string]geor
 			blocked++
 			continue
 		}
-		applied, err := s.store.GetApplied(item.SiteID)
+		applied, err := item.applied()
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -57,12 +57,12 @@ func (s *Service) PrepareGeoMigration(ctx context.Context, files map[string]geor
 			blocked++
 			continue
 		}
-		renderCtx, _, err := s.renderContext(site, *applied)
+		inputs, err := s.renderContext(site, *applied)
 		if err != nil {
 			blocked++
 			continue
 		}
-		compiled, err := Compile(site.ID, s.panelDir, *applied, renderCtx)
+		compiled, err := Compile(site.ID, s.panelDir, *applied, inputs.RenderContext)
 		if err != nil {
 			blocked++
 			continue

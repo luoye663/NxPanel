@@ -592,423 +592,175 @@ func defaultConfig() *Config {
 // applyEnvOverrides 使用环境变量覆盖配置
 // 每个字段单独检查，只覆盖非空的环境变量
 func applyEnvOverrides(cfg *Config) {
-	if v := os.Getenv("NXPANEL_LOG_LEVEL"); v != "" {
-		cfg.LogLevel = v
-	}
-	if v := os.Getenv("NXPANEL_LOG_FORMAT"); v != "" {
-		cfg.LogFormat = v
-	}
-	if v := os.Getenv("NXPANEL_LOG_FILE"); v != "" {
-		cfg.LogFile = v
-	}
-	if v := os.Getenv("NXPANEL_DATA_DIR"); v != "" {
-		cfg.DataDir = v
-	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOGS_API_LOG_FILE"); v != "" {
-		cfg.ServiceLogs.APILogFile = v
-	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOGS_AGENT_LOG_FILE"); v != "" {
-		cfg.ServiceLogs.AgentLogFile = v
-	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOG_ROTATE_ENABLED"); v != "" {
-		cfg.ServiceLogRotate.Enabled = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOG_ROTATE_INTERVAL"); v != "" {
-		cfg.ServiceLogRotate.Interval = v
-	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOG_ROTATE_MAX_SIZE"); v != "" {
-		cfg.ServiceLogRotate.MaxSize = v
-	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOG_ROTATE_MAX_COUNT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.ServiceLogRotate.MaxCount = n
+	setString := func(name string, dst *string) {
+		if v := os.Getenv(name); v != "" {
+			*dst = v
 		}
 	}
-	if v := os.Getenv("NXPANEL_SERVICE_LOG_ROTATE_MAX_AGE"); v != "" {
-		cfg.ServiceLogRotate.MaxAge = v
-	}
-	if v := os.Getenv("NXPANEL_API_LISTEN"); v != "" {
-		cfg.API.Listen = v
-	}
-	if v := os.Getenv("NXPANEL_API_LOGIN_PATH"); v != "" {
-		cfg.API.LoginPath = v
-	}
-	if v := os.Getenv("NXPANEL_API_PUBLIC_HEALTH"); v != "" {
-		cfg.API.PublicHealth = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_AGENT_SOCKET_PATH"); v != "" {
-		cfg.Agent.SocketPath = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_SOCKET_GROUP"); v != "" {
-		cfg.Agent.SocketGroup = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_TOKEN"); v != "" {
-		cfg.Agent.Token = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_ALLOWED_ROOTS"); v != "" {
-		cfg.Agent.AllowedRoots = strings.Split(v, ",")
-	}
-	if v := os.Getenv("NXPANEL_NGINX_BIN"); v != "" {
-		cfg.Nginx.Bin = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_CONF_PATH"); v != "" {
-		cfg.Nginx.ConfPath = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_PANEL_DIR"); v != "" {
-		cfg.Nginx.PanelDir = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_WEB_USER"); v != "" {
-		cfg.Nginx.WebUser = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_WEB_GROUP"); v != "" {
-		cfg.Nginx.WebGroup = v
-	}
-	if v := os.Getenv("NXPANEL_ACME_USE_STAGING"); v != "" {
-		cfg.ACME.UseStaging = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_ACME_PRE_VALIDATION_DNS_SERVER"); v != "" {
-		cfg.ACME.PreValidation.DNSServer = v
-	}
-	if v := os.Getenv("NXPANEL_ACME_PRE_VALIDATION_RETRY_INTERVAL"); v != "" {
-		cfg.ACME.PreValidation.RetryInterval = v
-	}
-	if v := os.Getenv("NXPANEL_ACME_PRE_VALIDATION_RETRY_COUNT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.ACME.PreValidation.RetryCount = n
+	setList := func(name string, dst *[]string) {
+		if v := os.Getenv(name); v != "" {
+			*dst = strings.Split(v, ",")
 		}
 	}
-	if v := os.Getenv("NXPANEL_API_SESSION_DURATION"); v != "" {
-		cfg.API.SessionDuration = v
-	}
-	if v := os.Getenv("NXPANEL_API_READ_TIMEOUT"); v != "" {
-		cfg.API.ReadTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_READ_HEADER_TIMEOUT"); v != "" {
-		cfg.API.ReadHeaderTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_WRITE_TIMEOUT"); v != "" {
-		cfg.API.WriteTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_IDLE_TIMEOUT"); v != "" {
-		cfg.API.IdleTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_SHUTDOWN_TIMEOUT"); v != "" {
-		cfg.API.ShutdownTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_SSE_HEARTBEAT"); v != "" {
-		cfg.API.SSEHeartbeat = v
-	}
-	if v := os.Getenv("NXPANEL_API_SSE_WRITE_TIMEOUT"); v != "" {
-		cfg.API.SSEWriteTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_SSE_MAX_CONNECTIONS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.SSEMaxConnections = n
+	// 保留历史语义：仅 true 和 1 表示开启，其他非空值均表示关闭。
+	setBool := func(name string, dst *bool) {
+		if v := os.Getenv(name); v != "" {
+			*dst = v == "true" || v == "1"
 		}
 	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_RESULT_TTL"); v != "" {
-		cfg.API.AsyncResultTTL = v
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_ACME_MAX_CONCURRENT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.AsyncJobs.ACMEMaxConcurrent = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_BACKUP_MAX_CONCURRENT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.AsyncJobs.BackupMaxConcurrent = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_MANUAL_QUEUE_SIZE"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.AsyncJobs.ManualQueueSize = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_MANUAL_WORKERS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.AsyncJobs.ManualWorkers = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_SCHEDULED_QUEUE_SIZE"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.AsyncJobs.ScheduledQueueSize = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_SCHEDULED_WORKERS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.AsyncJobs.ScheduledWorkers = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_ASYNC_JOBS_TASK_RECONCILE_INTERVAL"); v != "" {
-		cfg.API.AsyncJobs.TaskReconcileInterval = v
-	}
-	if v := os.Getenv("NXPANEL_API_SYSTEM_METRICS_INTERVAL"); v != "" {
-		cfg.API.SystemMetricsInterval = v
-	}
-	if v := os.Getenv("NXPANEL_API_UPLOAD_TIMEOUT"); v != "" {
-		cfg.API.UploadTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_API_MAX_UPLOAD_SIZE"); v != "" {
-		cfg.API.MaxUploadSize = v
-	}
-	if v := os.Getenv("NXPANEL_API_INGRESS_REQUEST_RATE"); v != "" {
-		if n, err := strconv.ParseFloat(v, 64); err == nil {
-			cfg.API.Ingress.RequestRate = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_INGRESS_REQUEST_BURST"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.Ingress.RequestBurst = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_INGRESS_MAX_TRACKED_IPS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.Ingress.MaxTrackedIPs = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_INGRESS_MAX_CONNECTIONS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.Ingress.MaxConnections = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_INGRESS_MAX_CONNECTIONS_PER_IP"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.Ingress.MaxConnectionsPerIP = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_RATE_LIMIT_MAX_FAILURES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.RateLimit.MaxFailures = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_RATE_LIMIT_WINDOW"); v != "" {
-		cfg.API.RateLimit.Window = v
-	}
-	if v := os.Getenv("NXPANEL_API_RATE_LIMIT_ACCOUNT_MAX_FAILURES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.RateLimit.AccountMaxFailures = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_RATE_LIMIT_GLOBAL_MAX_FAILURES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.RateLimit.GlobalMaxFailures = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_TRUSTED_PROXIES"); v != "" {
-		cfg.API.TrustedProxies = strings.Split(v, ",")
-	}
-	if v := os.Getenv("NXPANEL_API_MAX_SESSIONS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.MaxSessions = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_CAPTCHA_PROVIDER"); v != "" {
-		cfg.API.Captcha.Provider = v
-	}
-	if v := os.Getenv("NXPANEL_API_CAPTCHA_SITE_KEY"); v != "" {
-		cfg.API.Captcha.SiteKey = v
-	}
-	if v := os.Getenv("NXPANEL_API_CAPTCHA_SECRET_KEY"); v != "" {
-		cfg.API.Captcha.SecretKey = v
-	}
-	if v := os.Getenv("NXPANEL_API_CAPTCHA_TRIGGER_AFTER_FAILURES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.Captcha.TriggerAfterFailures = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_CAPTCHA_MAX_CONCURRENT_VERIFICATIONS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.Captcha.MaxConcurrent = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_TWOFA_TEMP_TOKEN_MAX_PER_ACCOUNT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.TwoFA.TempTokenMaxPerAccount = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_TWOFA_TEMP_TOKEN_MAX_TOTAL"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.API.TwoFA.TempTokenMaxTotal = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_API_BIND_SESSION_IP"); v != "" {
-		cfg.API.BindSessionIP = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_API_BIND_SESSION_UA"); v != "" {
-		cfg.API.BindSessionUA = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_API_TLS_ENABLED"); v != "" {
-		cfg.API.TLS.Enabled = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_API_TLS_CERT"); v != "" {
-		cfg.API.TLS.Cert = v
-	}
-	if v := os.Getenv("NXPANEL_API_TLS_KEY"); v != "" {
-		cfg.API.TLS.Key = v
-	}
-	if v := os.Getenv("NXPANEL_API_TLS_CERT_VALIDITY"); v != "" {
-		cfg.API.TLS.CertValidity = v
-	}
-	if v := os.Getenv("NXPANEL_API_TLS_SANS"); v != "" {
-		cfg.API.TLS.SANs = strings.Split(v, ",")
-	}
-	if v := os.Getenv("NXPANEL_AGENT_SHUTDOWN_TIMEOUT"); v != "" {
-		cfg.Agent.ShutdownTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_CLIENT_TIMEOUT"); v != "" {
-		cfg.Agent.ClientTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_DIAL_TIMEOUT"); v != "" {
-		cfg.Agent.DialTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_IDLE_CONN_TIMEOUT"); v != "" {
-		cfg.Agent.IdleConnTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_MAX_READ_SIZE"); v != "" {
-		cfg.Agent.MaxReadSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_MAX_DOWNLOAD_SIZE"); v != "" {
-		cfg.Agent.MaxDownloadSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_DOWNLOAD_TIMEOUT"); v != "" {
-		cfg.Agent.DownloadTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_COMMAND_OUTPUT_MAX_SIZE"); v != "" {
-		cfg.Agent.Resources.CommandOutputMaxSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_COMMAND_DIAGNOSTIC_MAX_SIZE"); v != "" {
-		cfg.Agent.Resources.CommandDiagnosticMaxSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_LOG_LINE_MAX_SIZE"); v != "" {
-		cfg.Agent.Resources.LogLineMaxSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_BYTES"); v != "" {
-		cfg.Agent.Resources.AccessScanMaxBytes = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_LINES"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			cfg.Agent.Resources.AccessScanMaxLines = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_TIMEOUT"); v != "" {
-		cfg.Agent.Resources.AccessScanTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_LINE_MAX_SIZE"); v != "" {
-		cfg.Agent.Resources.AccessScanLineMaxSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_ROTATED_FILES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.Agent.Resources.AccessScanRotatedFiles = n
-		}
-	}
-	applyEnvInt := func(name string, target *int) {
+	setInt := func(name string, dst *int) {
 		if v := os.Getenv(name); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
-				*target = n
+				*dst = n
 			}
 		}
 	}
-	applyEnvInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_PATHS", &cfg.Agent.Resources.AccessScanMaxPaths)
-	applyEnvInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_IPS", &cfg.Agent.Resources.AccessScanMaxIPs)
-	applyEnvInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_HOURLY", &cfg.Agent.Resources.AccessScanMaxHourly)
-	applyEnvInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_ANOMALIES", &cfg.Agent.Resources.AccessScanMaxAnomalies)
-	applyEnvInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_ENTRIES", &cfg.Agent.Resources.AccessScanMaxEntries)
-	applyEnvInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_DISTINCT", &cfg.Agent.Resources.AccessScanMaxDistinct)
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_ENTRIES"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			cfg.Agent.Archive.MaxEntries = n
+	setInt64 := func(name string, dst *int64) {
+		if v := os.Getenv(name); v != "" {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				*dst = n
+			}
 		}
 	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_INPUT_SIZE"); v != "" {
-		cfg.Agent.Archive.MaxInputSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_ARCHIVE_SIZE"); v != "" {
-		cfg.Agent.Archive.MaxArchiveSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_EXTRACTED_SIZE"); v != "" {
-		cfg.Agent.Archive.MaxExtractedSize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_ENTRY_SIZE"); v != "" {
-		cfg.Agent.Archive.MaxEntrySize = v
-	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_DEPTH"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.Agent.Archive.MaxDepth = n
+	setFloat := func(name string, dst *float64) {
+		if v := os.Getenv(name); v != "" {
+			if n, err := strconv.ParseFloat(v, 64); err == nil {
+				*dst = n
+			}
 		}
 	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_MAX_COMPRESSION_RATIO"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			cfg.Agent.Archive.MaxCompressionRatio = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_AGENT_ARCHIVE_TIMEOUT"); v != "" {
-		cfg.Agent.Archive.Timeout = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_LOG_DIR"); v != "" {
-		cfg.Nginx.LogDir = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_ALLOWED_ROOT_PREFIXES"); v != "" {
-		cfg.Nginx.AllowedRootPrefixes = strings.Split(v, ",")
-	}
-	if v := os.Getenv("NXPANEL_NGINX_ALLOWED_LOG_PREFIXES"); v != "" {
-		cfg.Nginx.AllowedLogPrefixes = strings.Split(v, ",")
-	}
-	if v := os.Getenv("NXPANEL_NGINX_WEB_USER_CANDIDATES"); v != "" {
-		cfg.Nginx.WebUserCandidates = strings.Split(v, ",")
-	}
-	if v := os.Getenv("NXPANEL_NGINX_TEST_TIMEOUT"); v != "" {
-		cfg.Nginx.TestTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_RELOAD_TIMEOUT"); v != "" {
-		cfg.Nginx.ReloadTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_DUMP_TIMEOUT"); v != "" {
-		cfg.Nginx.DumpTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_DETECT_TIMEOUT"); v != "" {
-		cfg.Nginx.DetectTimeout = v
-	}
-	if v := os.Getenv("NXPANEL_NGINX_BACKUP_MAX_COUNT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.Nginx.BackupMaxCount = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_NGINX_BACKUP_MAX_AGE"); v != "" {
-		cfg.Nginx.BackupMaxAge = v
-	}
-	if v := os.Getenv("NXPANEL_DATABASE_BUSY_TIMEOUT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.Database.BusyTimeout = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_DATABASE_RETENTION_LOGIN_AUDIT_MAX_AGE"); v != "" {
-		cfg.Database.Retention.LoginAuditMaxAge = v
-	}
-	if v := os.Getenv("NXPANEL_DATABASE_RETENTION_LOGIN_AUDIT_MAX_COUNT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.Database.Retention.LoginAuditMaxCount = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_DATABASE_RETENTION_SCHEDULED_TASK_RUNS_MAX_AGE"); v != "" {
-		cfg.Database.Retention.ScheduledRunMaxAge = v
-	}
-	if v := os.Getenv("NXPANEL_DATABASE_RETENTION_SCHEDULED_TASK_RUNS_MAX_PER_TASK"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.Database.Retention.ScheduledRunMaxPerTask = n
-		}
-	}
-	if v := os.Getenv("NXPANEL_DATABASE_RETENTION_CLEANUP_INTERVAL"); v != "" {
-		cfg.Database.Retention.CleanupInterval = v
-	}
-	if v := os.Getenv("NXPANEL_UPGRADE_ENABLED"); v != "" {
-		cfg.Upgrade.Enabled = v == "true" || v == "1"
-	}
-	if v := os.Getenv("NXPANEL_UPGRADE_CHECK_INTERVAL"); v != "" {
-		cfg.Upgrade.CheckInterval = v
-	}
-	if v := os.Getenv("NXPANEL_UPGRADE_GITHUB_REPO"); v != "" {
-		cfg.Upgrade.GitHubRepo = v
-	}
+
+	setString("NXPANEL_LOG_LEVEL", &cfg.LogLevel)
+	setString("NXPANEL_LOG_FORMAT", &cfg.LogFormat)
+	setString("NXPANEL_LOG_FILE", &cfg.LogFile)
+	setString("NXPANEL_DATA_DIR", &cfg.DataDir)
+
+	setString("NXPANEL_SERVICE_LOGS_API_LOG_FILE", &cfg.ServiceLogs.APILogFile)
+	setString("NXPANEL_SERVICE_LOGS_AGENT_LOG_FILE", &cfg.ServiceLogs.AgentLogFile)
+
+	setBool("NXPANEL_SERVICE_LOG_ROTATE_ENABLED", &cfg.ServiceLogRotate.Enabled)
+	setString("NXPANEL_SERVICE_LOG_ROTATE_INTERVAL", &cfg.ServiceLogRotate.Interval)
+	setString("NXPANEL_SERVICE_LOG_ROTATE_MAX_SIZE", &cfg.ServiceLogRotate.MaxSize)
+	setInt("NXPANEL_SERVICE_LOG_ROTATE_MAX_COUNT", &cfg.ServiceLogRotate.MaxCount)
+	setString("NXPANEL_SERVICE_LOG_ROTATE_MAX_AGE", &cfg.ServiceLogRotate.MaxAge)
+
+	setString("NXPANEL_API_LISTEN", &cfg.API.Listen)
+	setString("NXPANEL_API_LOGIN_PATH", &cfg.API.LoginPath)
+	setBool("NXPANEL_API_PUBLIC_HEALTH", &cfg.API.PublicHealth)
+
+	setString("NXPANEL_AGENT_SOCKET_PATH", &cfg.Agent.SocketPath)
+	setString("NXPANEL_AGENT_SOCKET_GROUP", &cfg.Agent.SocketGroup)
+	setString("NXPANEL_AGENT_TOKEN", &cfg.Agent.Token)
+	setList("NXPANEL_AGENT_ALLOWED_ROOTS", &cfg.Agent.AllowedRoots)
+
+	setString("NXPANEL_NGINX_BIN", &cfg.Nginx.Bin)
+	setString("NXPANEL_NGINX_CONF_PATH", &cfg.Nginx.ConfPath)
+	setString("NXPANEL_NGINX_PANEL_DIR", &cfg.Nginx.PanelDir)
+	setString("NXPANEL_NGINX_WEB_USER", &cfg.Nginx.WebUser)
+	setString("NXPANEL_NGINX_WEB_GROUP", &cfg.Nginx.WebGroup)
+
+	setBool("NXPANEL_ACME_USE_STAGING", &cfg.ACME.UseStaging)
+	setString("NXPANEL_ACME_PRE_VALIDATION_DNS_SERVER", &cfg.ACME.PreValidation.DNSServer)
+	setString("NXPANEL_ACME_PRE_VALIDATION_RETRY_INTERVAL", &cfg.ACME.PreValidation.RetryInterval)
+	setInt("NXPANEL_ACME_PRE_VALIDATION_RETRY_COUNT", &cfg.ACME.PreValidation.RetryCount)
+
+	setString("NXPANEL_API_SESSION_DURATION", &cfg.API.SessionDuration)
+	setString("NXPANEL_API_READ_TIMEOUT", &cfg.API.ReadTimeout)
+	setString("NXPANEL_API_READ_HEADER_TIMEOUT", &cfg.API.ReadHeaderTimeout)
+	setString("NXPANEL_API_WRITE_TIMEOUT", &cfg.API.WriteTimeout)
+	setString("NXPANEL_API_IDLE_TIMEOUT", &cfg.API.IdleTimeout)
+	setString("NXPANEL_API_SHUTDOWN_TIMEOUT", &cfg.API.ShutdownTimeout)
+	setString("NXPANEL_API_SSE_HEARTBEAT", &cfg.API.SSEHeartbeat)
+	setString("NXPANEL_API_SSE_WRITE_TIMEOUT", &cfg.API.SSEWriteTimeout)
+	setInt("NXPANEL_API_SSE_MAX_CONNECTIONS", &cfg.API.SSEMaxConnections)
+	setString("NXPANEL_API_ASYNC_RESULT_TTL", &cfg.API.AsyncResultTTL)
+	setInt("NXPANEL_API_ASYNC_JOBS_ACME_MAX_CONCURRENT", &cfg.API.AsyncJobs.ACMEMaxConcurrent)
+	setInt("NXPANEL_API_ASYNC_JOBS_BACKUP_MAX_CONCURRENT", &cfg.API.AsyncJobs.BackupMaxConcurrent)
+	setInt("NXPANEL_API_ASYNC_JOBS_MANUAL_QUEUE_SIZE", &cfg.API.AsyncJobs.ManualQueueSize)
+	setInt("NXPANEL_API_ASYNC_JOBS_MANUAL_WORKERS", &cfg.API.AsyncJobs.ManualWorkers)
+	setInt("NXPANEL_API_ASYNC_JOBS_SCHEDULED_QUEUE_SIZE", &cfg.API.AsyncJobs.ScheduledQueueSize)
+	setInt("NXPANEL_API_ASYNC_JOBS_SCHEDULED_WORKERS", &cfg.API.AsyncJobs.ScheduledWorkers)
+	setString("NXPANEL_API_ASYNC_JOBS_TASK_RECONCILE_INTERVAL", &cfg.API.AsyncJobs.TaskReconcileInterval)
+	setString("NXPANEL_API_SYSTEM_METRICS_INTERVAL", &cfg.API.SystemMetricsInterval)
+	setString("NXPANEL_API_UPLOAD_TIMEOUT", &cfg.API.UploadTimeout)
+	setString("NXPANEL_API_MAX_UPLOAD_SIZE", &cfg.API.MaxUploadSize)
+	setFloat("NXPANEL_API_INGRESS_REQUEST_RATE", &cfg.API.Ingress.RequestRate)
+	setInt("NXPANEL_API_INGRESS_REQUEST_BURST", &cfg.API.Ingress.RequestBurst)
+	setInt("NXPANEL_API_INGRESS_MAX_TRACKED_IPS", &cfg.API.Ingress.MaxTrackedIPs)
+	setInt("NXPANEL_API_INGRESS_MAX_CONNECTIONS", &cfg.API.Ingress.MaxConnections)
+	setInt("NXPANEL_API_INGRESS_MAX_CONNECTIONS_PER_IP", &cfg.API.Ingress.MaxConnectionsPerIP)
+	setInt("NXPANEL_API_RATE_LIMIT_MAX_FAILURES", &cfg.API.RateLimit.MaxFailures)
+	setString("NXPANEL_API_RATE_LIMIT_WINDOW", &cfg.API.RateLimit.Window)
+	setInt("NXPANEL_API_RATE_LIMIT_ACCOUNT_MAX_FAILURES", &cfg.API.RateLimit.AccountMaxFailures)
+	setInt("NXPANEL_API_RATE_LIMIT_GLOBAL_MAX_FAILURES", &cfg.API.RateLimit.GlobalMaxFailures)
+	setList("NXPANEL_API_TRUSTED_PROXIES", &cfg.API.TrustedProxies)
+	setInt("NXPANEL_API_MAX_SESSIONS", &cfg.API.MaxSessions)
+	setString("NXPANEL_API_CAPTCHA_PROVIDER", &cfg.API.Captcha.Provider)
+	setString("NXPANEL_API_CAPTCHA_SITE_KEY", &cfg.API.Captcha.SiteKey)
+	setString("NXPANEL_API_CAPTCHA_SECRET_KEY", &cfg.API.Captcha.SecretKey)
+	setInt("NXPANEL_API_CAPTCHA_TRIGGER_AFTER_FAILURES", &cfg.API.Captcha.TriggerAfterFailures)
+	setInt("NXPANEL_API_CAPTCHA_MAX_CONCURRENT_VERIFICATIONS", &cfg.API.Captcha.MaxConcurrent)
+	setInt("NXPANEL_API_TWOFA_TEMP_TOKEN_MAX_PER_ACCOUNT", &cfg.API.TwoFA.TempTokenMaxPerAccount)
+	setInt("NXPANEL_API_TWOFA_TEMP_TOKEN_MAX_TOTAL", &cfg.API.TwoFA.TempTokenMaxTotal)
+	setBool("NXPANEL_API_BIND_SESSION_IP", &cfg.API.BindSessionIP)
+	setBool("NXPANEL_API_BIND_SESSION_UA", &cfg.API.BindSessionUA)
+	setBool("NXPANEL_API_TLS_ENABLED", &cfg.API.TLS.Enabled)
+	setString("NXPANEL_API_TLS_CERT", &cfg.API.TLS.Cert)
+	setString("NXPANEL_API_TLS_KEY", &cfg.API.TLS.Key)
+	setString("NXPANEL_API_TLS_CERT_VALIDITY", &cfg.API.TLS.CertValidity)
+	setList("NXPANEL_API_TLS_SANS", &cfg.API.TLS.SANs)
+
+	setString("NXPANEL_AGENT_SHUTDOWN_TIMEOUT", &cfg.Agent.ShutdownTimeout)
+	setString("NXPANEL_AGENT_CLIENT_TIMEOUT", &cfg.Agent.ClientTimeout)
+	setString("NXPANEL_AGENT_DIAL_TIMEOUT", &cfg.Agent.DialTimeout)
+	setString("NXPANEL_AGENT_IDLE_CONN_TIMEOUT", &cfg.Agent.IdleConnTimeout)
+	setString("NXPANEL_AGENT_MAX_READ_SIZE", &cfg.Agent.MaxReadSize)
+	setString("NXPANEL_AGENT_MAX_DOWNLOAD_SIZE", &cfg.Agent.MaxDownloadSize)
+	setString("NXPANEL_AGENT_DOWNLOAD_TIMEOUT", &cfg.Agent.DownloadTimeout)
+	setString("NXPANEL_AGENT_RESOURCES_COMMAND_OUTPUT_MAX_SIZE", &cfg.Agent.Resources.CommandOutputMaxSize)
+	setString("NXPANEL_AGENT_RESOURCES_COMMAND_DIAGNOSTIC_MAX_SIZE", &cfg.Agent.Resources.CommandDiagnosticMaxSize)
+	setString("NXPANEL_AGENT_RESOURCES_LOG_LINE_MAX_SIZE", &cfg.Agent.Resources.LogLineMaxSize)
+	setString("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_BYTES", &cfg.Agent.Resources.AccessScanMaxBytes)
+	setInt64("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_LINES", &cfg.Agent.Resources.AccessScanMaxLines)
+	setString("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_TIMEOUT", &cfg.Agent.Resources.AccessScanTimeout)
+	setString("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_LINE_MAX_SIZE", &cfg.Agent.Resources.AccessScanLineMaxSize)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_ROTATED_FILES", &cfg.Agent.Resources.AccessScanRotatedFiles)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_PATHS", &cfg.Agent.Resources.AccessScanMaxPaths)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_IPS", &cfg.Agent.Resources.AccessScanMaxIPs)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_HOURLY", &cfg.Agent.Resources.AccessScanMaxHourly)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_ANOMALIES", &cfg.Agent.Resources.AccessScanMaxAnomalies)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_ENTRIES", &cfg.Agent.Resources.AccessScanMaxEntries)
+	setInt("NXPANEL_AGENT_RESOURCES_ACCESS_SCAN_MAX_DISTINCT", &cfg.Agent.Resources.AccessScanMaxDistinct)
+	setInt64("NXPANEL_AGENT_ARCHIVE_MAX_ENTRIES", &cfg.Agent.Archive.MaxEntries)
+	setString("NXPANEL_AGENT_ARCHIVE_MAX_INPUT_SIZE", &cfg.Agent.Archive.MaxInputSize)
+	setString("NXPANEL_AGENT_ARCHIVE_MAX_ARCHIVE_SIZE", &cfg.Agent.Archive.MaxArchiveSize)
+	setString("NXPANEL_AGENT_ARCHIVE_MAX_EXTRACTED_SIZE", &cfg.Agent.Archive.MaxExtractedSize)
+	setString("NXPANEL_AGENT_ARCHIVE_MAX_ENTRY_SIZE", &cfg.Agent.Archive.MaxEntrySize)
+	setInt("NXPANEL_AGENT_ARCHIVE_MAX_DEPTH", &cfg.Agent.Archive.MaxDepth)
+	setInt64("NXPANEL_AGENT_ARCHIVE_MAX_COMPRESSION_RATIO", &cfg.Agent.Archive.MaxCompressionRatio)
+	setString("NXPANEL_AGENT_ARCHIVE_TIMEOUT", &cfg.Agent.Archive.Timeout)
+
+	setString("NXPANEL_NGINX_LOG_DIR", &cfg.Nginx.LogDir)
+	setList("NXPANEL_NGINX_ALLOWED_ROOT_PREFIXES", &cfg.Nginx.AllowedRootPrefixes)
+	setList("NXPANEL_NGINX_ALLOWED_LOG_PREFIXES", &cfg.Nginx.AllowedLogPrefixes)
+	setList("NXPANEL_NGINX_WEB_USER_CANDIDATES", &cfg.Nginx.WebUserCandidates)
+	setString("NXPANEL_NGINX_TEST_TIMEOUT", &cfg.Nginx.TestTimeout)
+	setString("NXPANEL_NGINX_RELOAD_TIMEOUT", &cfg.Nginx.ReloadTimeout)
+	setString("NXPANEL_NGINX_DUMP_TIMEOUT", &cfg.Nginx.DumpTimeout)
+	setString("NXPANEL_NGINX_DETECT_TIMEOUT", &cfg.Nginx.DetectTimeout)
+	setInt("NXPANEL_NGINX_BACKUP_MAX_COUNT", &cfg.Nginx.BackupMaxCount)
+	setString("NXPANEL_NGINX_BACKUP_MAX_AGE", &cfg.Nginx.BackupMaxAge)
+
+	setInt("NXPANEL_DATABASE_BUSY_TIMEOUT", &cfg.Database.BusyTimeout)
+	setString("NXPANEL_DATABASE_RETENTION_LOGIN_AUDIT_MAX_AGE", &cfg.Database.Retention.LoginAuditMaxAge)
+	setInt("NXPANEL_DATABASE_RETENTION_LOGIN_AUDIT_MAX_COUNT", &cfg.Database.Retention.LoginAuditMaxCount)
+	setString("NXPANEL_DATABASE_RETENTION_SCHEDULED_TASK_RUNS_MAX_AGE", &cfg.Database.Retention.ScheduledRunMaxAge)
+	setInt("NXPANEL_DATABASE_RETENTION_SCHEDULED_TASK_RUNS_MAX_PER_TASK", &cfg.Database.Retention.ScheduledRunMaxPerTask)
+	setString("NXPANEL_DATABASE_RETENTION_CLEANUP_INTERVAL", &cfg.Database.Retention.CleanupInterval)
+
+	setBool("NXPANEL_UPGRADE_ENABLED", &cfg.Upgrade.Enabled)
+	setString("NXPANEL_UPGRADE_CHECK_INTERVAL", &cfg.Upgrade.CheckInterval)
+	setString("NXPANEL_UPGRADE_GITHUB_REPO", &cfg.Upgrade.GitHubRepo)
 }
 
 // ============================================================

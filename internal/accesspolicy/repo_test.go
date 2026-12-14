@@ -9,7 +9,7 @@ import (
 	"github.com/luoye663/nxpanel/internal/db"
 )
 
-func policyTestDB(t *testing.T) *sql.DB {
+func policyTestDB(t testing.TB) *sql.DB {
 	t.Helper()
 	database, err := db.Open(":memory:")
 	if err != nil {
@@ -85,6 +85,14 @@ func TestRepoDesiredAndAppliedRemainSeparate(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Policy.Version != 2 || items[0].Policy.LastError != "nginx -t failed" {
 		t.Fatalf("list pending desired: %#v, %v", items, err)
 	}
+	if err := r.MarkApplied(siteID, 2); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := items[0].applied()
+	if err != nil || snapshot == nil || snapshot.Version != 1 || snapshot.DefaultAction.ResponseBody != "first" {
+		t.Fatalf("列表必须保留查询时的生效版本: %#v %v", snapshot, err)
+	}
+
 }
 
 func TestRepoConcurrentCAS(t *testing.T) {

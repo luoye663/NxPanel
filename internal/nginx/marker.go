@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 )
 
 type MarkerStatus struct {
@@ -28,74 +29,66 @@ var (
 func markerStart(name string) string { return MarkerPrefix + name + "-START" }
 func markerEnd(name string) string   { return MarkerPrefix + name + "-END" }
 
-func ReplaceMarkerBlock(content []byte, name string, newBody []byte) ([]byte, error) {
+type markerSpan struct {
+	start, from, to, end int
+}
+
+// 统计完整文件中的起止标记，不能只匹配找到的第一对。保留起始行元数据及结束行缩进。
+func locateMarker(content []byte, name string) (markerSpan, error) {
+	var span markerSpan
 	if !markerNameRE.MatchString(name) {
-		return nil, fmt.Errorf("invalid marker name: %s", name)
+		return span, fmt.Errorf("invalid marker name: %s", name)
 	}
-
-	startToken := []byte(markerStart(name))
-	endToken := []byte(markerEnd(name))
-
-	startCount := bytes.Count(content, startToken)
-	endCount := bytes.Count(content, endToken)
-	if startCount == 0 || endCount == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrMarkerMissing, name)
+	startToken, endToken := []byte(markerStart(name)), []byte(markerEnd(name))
+	start, end := bytes.Index(content, startToken), bytes.Index(content, endToken)
+	if start < 0 || end < 0 {
+		return span, fmt.Errorf("%w: %s", ErrMarkerMissing, name)
 	}
-	if startCount > 1 || endCount > 1 {
-		return nil, fmt.Errorf("%w: %s", ErrMarkerDuplicated, name)
+	if bytes.Contains(content[start+len(startToken):], startToken) || bytes.Contains(content[end+len(endToken):], endToken) {
+		return span, fmt.Errorf("%w: %s", ErrMarkerDuplicated, name)
 	}
-
-	startIdx := bytes.Index(content, startToken)
-	if startIdx < 0 {
-		return nil, fmt.Errorf("%w: %s", ErrMarkerMissing, name)
+	newline := bytes.IndexByte(content[start:], '\n')
+	if newline < 0 {
+		return span, fmt.Errorf("marker start line not closed: %s", name)
 	}
-
-	startLineEnd := bytes.IndexByte(content[startIdx:], '\n')
-	if startLineEnd < 0 {
-		return nil, fmt.Errorf("marker start line not closed: %s", name)
+	from := start + newline + 1
+	if end < from {
+		return markerSpan{start: start, from: from}, fmt.Errorf("%w: %s", ErrMarkerMissing, name)
 	}
-	bodyStart := startIdx + startLineEnd + 1
+	return markerSpan{start, from, markerBodyEnd(content, from, end), end + len(endToken)}, nil
+}
 
-	endIdxRel := bytes.Index(content[bodyStart:], endToken)
-	if endIdxRel < 0 {
-		return nil, fmt.Errorf("%w: %s", ErrMarkerMissing, name)
+func ReplaceMarkerBlock(content []byte, name string, newBody []byte) ([]byte, error) {
+	span, err := locateMarker(content, name)
+	if err != nil {
+		return nil, err
 	}
-	endIdx := bodyStart + endIdxRel
-	bodyEnd := markerBodyEnd(content, bodyStart, endIdx)
+	out := make([]byte, 0, len(content)-span.to+span.from+len(newBody)+1)
+	out = append(out, content[:span.from]...)
+	out = appendBody(out, newBody)
+	return append(out, content[span.to:]...), nil
+}
 
-	out := make([]byte, 0, len(content)-bodyEnd+bodyStart+len(newBody)+2)
-	out = append(out, content[:bodyStart]...)
-	out = append(out, ensureTrailingNewline(newBody)...)
-	out = append(out, content[bodyEnd:]...)
-	return out, nil
+func appendBody(out, body []byte) []byte {
+	out = append(out, body...)
+	if len(body) == 0 || body[len(body)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	return out
 }
 
 func ExtractMarkerBlock(content []byte, name string) ([]byte, error) {
-	if !markerNameRE.MatchString(name) {
-		return nil, fmt.Errorf("invalid marker name: %s", name)
+	span, err := locateMarker(content, name)
+	if err != nil {
+		if span.from != 0 {
+			return nil, fmt.Errorf("marker end missing: %s", name)
+		}
+		if errors.Is(err, ErrMarkerMissing) || errors.Is(err, ErrMarkerDuplicated) {
+			return nil, fmt.Errorf("marker count invalid: %s", name)
+		}
+		return nil, err
 	}
-
-	startToken := []byte(markerStart(name))
-	endToken := []byte(markerEnd(name))
-
-	if bytes.Count(content, startToken) != 1 || bytes.Count(content, endToken) != 1 {
-		return nil, fmt.Errorf("marker count invalid: %s", name)
-	}
-
-	startIdx := bytes.Index(content, startToken)
-	startLineEnd := bytes.IndexByte(content[startIdx:], '\n')
-	if startLineEnd < 0 {
-		return nil, fmt.Errorf("marker start line not closed: %s", name)
-	}
-	bodyStart := startIdx + startLineEnd + 1
-
-	endIdxRel := bytes.Index(content[bodyStart:], endToken)
-	if endIdxRel < 0 {
-		return nil, fmt.Errorf("marker end missing: %s", name)
-	}
-	endIdx := bodyStart + endIdxRel
-	bodyEnd := markerBodyEnd(content, bodyStart, endIdx)
-	return content[bodyStart:bodyEnd], nil
+	return content[span.from:span.to], nil
 }
 
 func markerBodyEnd(content []byte, bodyStart, endIdx int) int {
@@ -127,27 +120,60 @@ func ValidateRequiredMarkers(content []byte, required []string) MarkerStatus {
 }
 
 func ApplyMarkerPatches(content []byte, patches []BlockPatch) ([]byte, error) {
-	next := content
-	for _, p := range patches {
-		var err error
-		next, err = ReplaceMarkerBlock(next, p.Name, p.Body)
-		if err != nil {
-			return nil, fmt.Errorf("replace marker %s: %w", p.Name, err)
-		}
-	}
-	return next, nil
+	return applyPatches(content, patches, "replace", ReplaceMarkerBlock)
 }
 
 func ApplyOptionalMarkerPatches(content []byte, patches []BlockPatch) ([]byte, error) {
-	next := content
-	for _, p := range patches {
-		var err error
-		next, err = EnsureMarkerBlock(next, p.Name, p.Body)
-		if err != nil {
-			return nil, fmt.Errorf("ensure marker %s: %w", p.Name, err)
+	return applyPatches(content, patches, "ensure", EnsureMarkerBlock)
+}
+
+func applyPatches(content []byte, patches []BlockPatch, action string, apply func([]byte, string, []byte) ([]byte, error)) ([]byte, error) {
+	if len(patches) > 1 {
+		if out, ok := replaceIndependent(content, patches); ok {
+			return out, nil
 		}
 	}
-	return next, nil
+	for _, p := range patches {
+		var err error
+		content, err = apply(content, p.Name, p.Body)
+		if err != nil {
+			return nil, fmt.Errorf("%s marker %s: %w", action, p.Name, err)
+		}
+	}
+	return content, nil
+}
+
+// 只合并已有且互不相交的块。缺失、嵌套、重复或新正文含标记时，
+// 继续按输入顺序逐个处理，保留可选块的锚点依赖和首个错误。
+func replaceIndependent(content []byte, patches []BlockPatch) ([]byte, bool) {
+	type edit struct {
+		markerSpan
+		body []byte
+	}
+	edits := make([]edit, 0, len(patches))
+	size := len(content)
+	for _, p := range patches {
+		span, err := locateMarker(content, p.Name)
+		if err != nil || bytes.Contains(p.Body, []byte(MarkerPrefix)) {
+			return nil, false
+		}
+		edits = append(edits, edit{span, p.Body})
+		size += len(p.Body) + 1 - (span.to - span.from)
+	}
+	slices.SortFunc(edits, func(a, b edit) int { return a.start - b.start })
+	for i := 1; i < len(edits); i++ {
+		if edits[i].start < edits[i-1].end {
+			return nil, false
+		}
+	}
+	out := make([]byte, 0, size)
+	pos := 0
+	for _, e := range edits {
+		out = append(out, content[pos:e.from]...)
+		out = appendBody(out, e.body)
+		pos = e.to
+	}
+	return append(out, content[pos:]...), true
 }
 
 func EnsureMarkerBlock(content []byte, name string, body []byte) ([]byte, error) {
@@ -191,11 +217,11 @@ func InjectMarkerAfter(content []byte, afterName, newName string, newBody []byte
 	lineEnd := bytes.IndexByte(content[endIdx:], '\n')
 	insertAt := endIdx + lineEnd + 1
 
-	block := fmt.Sprintf("\n    %s\n%s    %s\n", markerStart(newName), string(ensureTrailingNewline(newBody)), markerEnd(newName))
-
-	out := make([]byte, 0, len(content)+len(block))
+	out := make([]byte, 0, len(content)+len(newBody)+2*len(newName)+48)
 	out = append(out, content[:insertAt]...)
-	out = append(out, []byte(block)...)
+	out = append(out, "\n    "+markerStart(newName)+"\n"...)
+	out = appendBody(out, newBody)
+	out = append(out, "    "+markerEnd(newName)+"\n"...)
 	out = append(out, content[insertAt:]...)
 	return out, nil
 }
@@ -238,17 +264,4 @@ func existingOptionalAnchor(content []byte, optionalName, fallbackName string) s
 		return optionalName
 	}
 	return fallbackName
-}
-
-func ensureTrailingNewline(b []byte) []byte {
-	if len(b) == 0 {
-		return []byte("\n")
-	}
-	if b[len(b)-1] == '\n' {
-		return b
-	}
-	out := make([]byte, 0, len(b)+1)
-	out = append(out, b...)
-	out = append(out, '\n')
-	return out
 }

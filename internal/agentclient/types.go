@@ -3,18 +3,17 @@
 // 定义 agent RPC 的请求和响应类型，供 client.go 使用。
 package agentclient
 
-import "github.com/luoye663/nxpanel/internal/accessanalysis"
+import (
+	"github.com/luoye663/nxpanel/internal/accessanalysis"
+	"github.com/luoye663/nxpanel/internal/agentproto"
+)
 
 // ============================================================
 // 通用类型
 // ============================================================
 
 // AgentResponse agent 的统一响应格式
-type AgentResponse struct {
-	OK    bool   `json:"ok"`
-	Data  any    `json:"data,omitempty"`
-	Error string `json:"error,omitempty"`
-}
+type AgentResponse = agentproto.AgentResponse
 
 // ============================================================
 // 文件事务类型
@@ -72,9 +71,7 @@ type HealthResponse struct {
 // ============================================================
 
 // NginxDetectRequest Nginx 检测请求
-type NginxDetectRequest struct {
-	NginxBin string `json:"nginx_bin"` // 为空时由 agent 自动查找
-}
+type NginxDetectRequest = agentproto.NginxDetectRequest
 
 // NginxDetectResponse Nginx 检测响应
 type NginxDetectResponse struct {
@@ -97,9 +94,7 @@ type NginxTestResponse struct {
 }
 
 // NginxReloadRequest nginx reload 请求
-type NginxReloadRequest struct {
-	TestBeforeReload bool `json:"test_before_reload"` // 是否在 reload 前先测试
-}
+type NginxReloadRequest = agentproto.NginxReloadRequest
 
 // NginxReloadResponse nginx reload 响应
 type NginxReloadResponse struct {
@@ -107,16 +102,10 @@ type NginxReloadResponse struct {
 }
 
 // EnsureIncludeRequest 安装 include 入口请求
-type EnsureIncludeRequest struct {
-	ConfirmModifyMainConf bool `json:"confirm_modify_main_conf"` // 是否确认修改主配置
-}
+type EnsureIncludeRequest = agentproto.EnsureIncludeRequest
 
 // EnsureIncludeResponse 安装 include 入口响应
-type EnsureIncludeResponse struct {
-	Installed bool   `json:"installed"`  // 是否已安装
-	Changed   bool   `json:"changed"`    // 是否有变更
-	EntryFile string `json:"entry_file"` // 入口文件路径
-}
+type EnsureIncludeResponse = agentproto.EnsureIncludeResponse
 
 // ============================================================
 // SSL inspect 类型
@@ -135,26 +124,14 @@ type SSLInspectFilesRequest struct {
 }
 
 // SSLInspectResponse SSL 证书检查响应
-type SSLInspectResponse struct {
-	Subject    string   `json:"subject"`
-	Issuer     string   `json:"issuer"`
-	NotBefore  string   `json:"not_before"`
-	NotAfter   string   `json:"not_after"`
-	DNSNames   []string `json:"dns_names"`
-	CertSHA256 string   `json:"cert_sha256"`
-	KeySHA256  string   `json:"key_sha256,omitempty"`
-}
+type SSLInspectResponse = agentproto.SSLInspectResponse
 
 // ============================================================
 // 日志操作类型
 // ============================================================
 
 // LogTailRequest 日志尾部读取请求
-type LogTailRequest struct {
-	Path     string `json:"path"`      // 日志文件路径（由站点记录确定）
-	MaxLines int    `json:"max_lines"` // 最大行数
-	MaxBytes int64  `json:"max_bytes"` // 最大读取字节数
-}
+type LogTailRequest = agentproto.LogTailRequest
 
 // LogTailResponse 日志尾部读取响应
 type LogTailResponse struct {
@@ -164,63 +141,30 @@ type LogTailResponse struct {
 }
 
 // LogTruncateRequest 日志清空请求
-type LogTruncateRequest struct {
-	Path string `json:"path"` // 日志文件路径（由站点记录确定）
-}
+type LogTruncateRequest = agentproto.LogTruncateRequest
 
 // LogTruncateResponse 日志清空响应
 type LogTruncateResponse struct {
 	OK bool `json:"ok"`
 }
 
-type LogSearchRequest struct {
-	Path          string `json:"path"`
-	Keyword       string `json:"keyword"`
-	MaxBytes      int64  `json:"max_bytes"`
-	MaxLines      int    `json:"max_lines"`
-	CaseSensitive bool   `json:"case_sensitive"`
-}
+type LogSearchRequest = agentproto.LogSearchRequest
 
-type LogSearchResponse struct {
-	Lines     []string `json:"lines"`
-	Matched   int      `json:"matched"`
-	Truncated bool     `json:"truncated"`
-	MaxBytes  int64    `json:"max_bytes"`
-}
+type LogSearchResponse = agentproto.LogSearchResponse
 
-type RotatedLogListRequest struct {
-	BasePath string `json:"base_path"`
-}
+type RotatedLogListRequest = agentproto.RotatedLogListRequest
 
-type RotatedLogTailRequest struct {
-	BasePath string `json:"base_path"`
-	Name     string `json:"name"`
-	MaxLines int    `json:"max_lines"`
-	MaxBytes int64  `json:"max_bytes"`
-}
+type RotatedLogTailRequest = agentproto.RotatedLogTailRequest
 
-type RotatedLogRemoveRequest struct {
-	BasePath string `json:"base_path"`
-	Name     string `json:"name"`
-}
+type RotatedLogRemoveRequest = agentproto.RotatedLogRemoveRequest
 
-type RotatedLogItem struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Size       int64  `json:"size"`
-	ModTime    string `json:"mod_time"`
-	Compressed bool   `json:"compressed"`
-}
+type RotatedLogItem = agentproto.RotatedLogItem
 
 type RotatedLogListResponse struct {
 	Items []RotatedLogItem `json:"items"`
 }
 
-type NginxLogRotateRunRequest struct {
-	MinSize  string `json:"min_size"`
-	MaxCount int    `json:"max_count"`
-	MaxAge   string `json:"max_age"`
-}
+type NginxLogRotateRunRequest = agentproto.NginxLogRotateRunRequest
 
 type NginxLogRotateRunResponse struct {
 	RotatedCount int    `json:"rotated_count"`
@@ -238,54 +182,21 @@ type AccessAnalysisFormatDetectResponse = accessanalysis.FormatDetectResponse
 // 站点备份类型
 // ============================================================
 
-type SiteBackupCreateRequest struct {
-	SiteID        string   `json:"site_id"`
-	PrimaryDomain string   `json:"primary_domain"`
-	BackupType    string   `json:"backup_type"`
-	OutputPath    string   `json:"output_path"`
-	ConfigPaths   []string `json:"config_paths"`
-	RootPath      string   `json:"root_path"`
-	SSLPaths      []string `json:"ssl_paths"`
-}
+type SiteBackupCreateRequest = agentproto.SiteBackupCreateRequest
 
-type SiteBackupCreateResponse struct {
-	Path   string `json:"path"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-}
+type SiteBackupCreateResponse = agentproto.SiteBackupCreateResponse
 
-type SiteBackupRestoreRequest struct {
-	SiteID           string   `json:"site_id"`
-	BackupPath       string   `json:"backup_path"`
-	RestoreConfig    bool     `json:"restore_config"`
-	RestoreRoot      bool     `json:"restore_root"`
-	RestoreSSL       bool     `json:"restore_ssl"`
-	ConfigPaths      []string `json:"config_paths"`
-	RootPath         string   `json:"root_path"`
-	SSLPaths         []string `json:"ssl_paths"`
-	ReloadNginx      bool     `json:"reload_nginx"`
-	PolicyHTTPConfig *string  `json:"policy_http_config,omitempty"`
-}
+type SiteBackupRestoreRequest = agentproto.SiteBackupRestoreRequest
 
 // ============================================================
 // 文件管理类型（文件管理器）
 // ============================================================
 
 // FileEntry 文件/目录条目
-type FileEntry struct {
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
-	IsDir   bool   `json:"is_dir"`
-	Mode    string `json:"mode"`
-	Owner   string `json:"owner"`
-	Group   string `json:"group"`
-}
+type FileEntry = agentproto.FileEntry
 
 // FilesListResponse 列出目录响应
-type FilesListResponse struct {
-	Entries []FileEntry `json:"entries"`
-}
+type FilesListResponse = agentproto.FilesListResponse
 
 // FilesRootsResponse 白名单根目录列表响应
 type FilesRootsResponse struct {
@@ -293,45 +204,22 @@ type FilesRootsResponse struct {
 }
 
 // FilesReadResponse 读取文件响应
-type FilesReadResponse struct {
-	ContentBase64 string `json:"content_base64"`
-	Size          int64  `json:"size"`
-	Encoding      string `json:"encoding"`
-}
+type FilesReadResponse = agentproto.FilesReadResponse
 
 // FilesChmodRequest 修改权限请求
-type FilesChmodRequest struct {
-	Path      string `json:"path"`
-	Mode      string `json:"mode"`
-	Recursive bool   `json:"recursive"`
-}
+type FilesChmodRequest = agentproto.FilesChmodRequest
 
 // FilesChownRequest 修改所有者请求
-type FilesChownRequest struct {
-	Path      string `json:"path"`
-	Owner     string `json:"owner"`
-	Group     string `json:"group"`
-	Recursive bool   `json:"recursive"`
-}
+type FilesChownRequest = agentproto.FilesChownRequest
 
 // FilesCompressRequest 压缩请求
-type FilesCompressRequest struct {
-	Paths      []string `json:"paths"`
-	OutputPath string   `json:"output_path"`
-	Format     string   `json:"format"`
-}
+type FilesCompressRequest = agentproto.FilesCompressRequest
 
 // FilesExtractRequest 解压请求
-type FilesExtractRequest struct {
-	ArchivePath string `json:"archive_path"`
-	DestDir     string `json:"dest_dir"`
-}
+type FilesExtractRequest = agentproto.FilesExtractRequest
 
 // FilesCopyRequest 批量复制请求
-type FilesCopyRequest struct {
-	Paths   []string `json:"paths"`
-	DestDir string   `json:"dest_dir"`
-}
+type FilesCopyRequest = agentproto.FilesCopyRequest
 
 // NginxDumpRequest nginx -T 输出请求
 type NginxDumpRequest struct{}
@@ -350,38 +238,19 @@ type NginxReopenResponse struct {
 }
 
 // ConfigWriteBackField 单个配置回写字段
-type ConfigWriteBackField struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
+type ConfigWriteBackField = agentproto.ConfigWriteBackField
 
 // ConfigWriteBackRequest 配置回写请求
-type ConfigWriteBackRequest struct {
-	Fields []ConfigWriteBackField `json:"fields"`
-}
+type ConfigWriteBackRequest = agentproto.ConfigWriteBackRequest
 
 // ServiceLogRequest 服务运行日志请求
-type ServiceLogRequest struct {
-	Service  string `json:"service"`
-	MaxLines int    `json:"max_lines"`
-}
+type ServiceLogRequest = agentproto.ServiceLogRequest
 
 // TaskLogListResponse 任务日志类型列表响应
-type TaskLogListResponse struct {
-	Tasks []TaskLogEntry `json:"tasks"`
-}
+type TaskLogListResponse = agentproto.TaskLogListResponse
 
 // TaskLogEntry 任务日志条目
-type TaskLogEntry struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Label   string `json:"label"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
-}
+type TaskLogEntry = agentproto.TaskLogEntry
 
 // TaskLogRequest 任务日志读取/清空请求
-type TaskLogRequest struct {
-	Name     string `json:"name"`
-	MaxLines int    `json:"max_lines"`
-}
+type TaskLogRequest = agentproto.TaskLogRequest

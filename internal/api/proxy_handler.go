@@ -33,12 +33,7 @@ func (s *Server) handleProxyList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.proxySvc.List(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // ============================================================
@@ -103,12 +98,7 @@ func (s *Server) handleProxyGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.proxySvc.Get(siteID, proxyID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // ============================================================

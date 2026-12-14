@@ -40,9 +40,9 @@ type capabilityAgent interface {
 }
 
 type Service struct {
-	repo          *repo.GeoAccessRepo
-	sites         siteRepo
-	ipRules       *repo.IPWhitelistRuleRepo
+	repo  *repo.GeoAccessRepo
+	sites siteRepo
+
 	operations    operationRepo
 	agent         agent
 	dataDir       string
@@ -57,13 +57,13 @@ type Service struct {
 	policyMigrate func(context.Context, map[string]georuntime.Snapshot, func() (map[string][]string, error)) ([]agentclient.FileChangeRequest, int, int, error)
 }
 
-func NewService(repoStore *repo.GeoAccessRepo, sites siteRepo, ipRules *repo.IPWhitelistRuleRepo,
+func NewService(repoStore *repo.GeoAccessRepo, sites siteRepo,
 	operations operationRepo, agentClient agent, dataDir, panelDir string) (*Service, error) {
 	key, err := loadOrCreateKey(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("初始化 GeoIP 密钥失败: %w", err)
 	}
-	return &Service{repo: repoStore, sites: sites, ipRules: ipRules, operations: operations,
+	return &Service{repo: repoStore, sites: sites, operations: operations,
 		agent: agentClient, dataDir: dataDir, panelDir: panelDir, key: key, httpClient: newDownloadClient()}, nil
 }
 
@@ -675,22 +675,14 @@ func (s *Service) markSiteError(settings *repo.SiteGeoSettings, applyErr error) 
 }
 
 func (s *Service) applyAll(ctx context.Context, affectedSiteID, requestID, message string) error {
-	settings, err := s.repo.ListEnabledSiteSettings()
+	if affectedSiteID != "" && s.policyManaged != nil && s.policyManaged(affectedSiteID) {
+		return nil
+	}
+	data, err := s.repo.LoadLegacyGeo(ctx)
 	if err != nil {
 		return app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
-	if s.policyManaged != nil {
-		legacy := settings[:0]
-		for _, setting := range settings {
-			if !s.policyManaged(setting.SiteID) {
-				legacy = append(legacy, setting)
-			}
-		}
-		settings = legacy
-		if affectedSiteID != "" && s.policyManaged(affectedSiteID) {
-			return nil
-		}
-	}
+	settings := data.Settings
 	if len(settings) == 0 && affectedSiteID == "" {
 		return nil
 	}
@@ -698,23 +690,11 @@ func (s *Service) applyAll(ctx context.Context, affectedSiteID, requestID, messa
 	if err != nil {
 		return app.NewAppError(app.ErrInternalError, err.Error(), nil)
 	}
-	rulesBySite := make(map[string][]*repo.SiteGeoRule, len(settings))
-	ipBySite := make(map[string][]*repo.SiteIPWhitelistRule, len(settings))
-	for _, setting := range settings {
-		rulesBySite[setting.SiteID], err = s.repo.ListRules(setting.SiteID)
-		if err != nil {
-			return app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-		ipBySite[setting.SiteID], err = s.ipRules.ListBySiteID(setting.SiteID)
-		if err != nil {
-			return app.NewAppError(app.ErrInternalError, err.Error(), nil)
-		}
-	}
 	trusted, err := normalizeTrustedProxies(repo.ParseJSONStringSlice(geoSettings.TrustedProxiesJSON))
 	if err != nil {
 		return app.NewAppError(app.ErrValidationFailed, err.Error(), nil)
 	}
-	rendered, err := renderConfiguration(s.panelDir, trusted, geoSettings.BuildEpoch, settings, rulesBySite, ipBySite)
+	rendered, err := renderConfiguration(s.panelDir, trusted, geoSettings.BuildEpoch, settings, data.Rules, data.IPs)
 	if err != nil {
 		return app.NewAppError(app.ErrValidationFailed, err.Error(), nil)
 	}
@@ -734,8 +714,7 @@ func (s *Service) applyAll(ctx context.Context, affectedSiteID, requestID, messa
 		} else {
 			changes = append(changes, agentclient.FileChangeRequest{Type: "remove", Path: siteRender.ResponsePath})
 		}
-		site, _ := s.sites.GetByID(setting.SiteID)
-		if site != nil && site.Status == "enabled" {
+		if data.Sites[setting.SiteID].Status == "enabled" {
 			reload = true
 		}
 	}
@@ -748,9 +727,13 @@ func (s *Service) applyAll(ctx context.Context, affectedSiteID, requestID, messa
 		}
 	}
 	for _, siteID := range patchTargets {
-		site, siteErr := s.requireSite(siteID)
-		if siteErr != nil {
-			return siteErr
+		site := data.Sites[siteID]
+		if site == nil {
+			// 停用地域规则的目标已不在启用列表，仍需清理其 include。
+			site, err = s.requireSite(siteID)
+			if err != nil {
+				return err
+			}
 		}
 		if site.AccessLimitPath == "" {
 			site.AccessLimitPath = filepath.Join(s.panelDir, "access-limit", site.PrimaryDomain+".conf")

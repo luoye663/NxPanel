@@ -192,3 +192,27 @@ func assertAtomicRollback(t *testing.T, database *sql.DB) {
 		t.Fatalf("cursor offset=%d err=%v", offset, err)
 	}
 }
+
+func BenchmarkDailyTopN(b *testing.B) {
+	data := make([]PathStat, 10000)
+	for i := range data {
+		data[i] = PathStat{Requests: int64(len(data) - i), Date: "2026-07-01"}
+	}
+	for b.Loop() {
+		if len(limitPaths(data, 100)) != 100 {
+			b.Fatal("top N")
+		}
+	}
+}
+
+func TestDailyTopStableAcrossDates(t *testing.T) {
+	items := []PathStat{{Date: "a", Requests: 1, Path: "low"}, {Date: "b", Requests: 7, Path: "first"}, {Date: "a", Requests: 8, Path: "top"}, {Date: "b", Requests: 7, Path: "second"}}
+	got := limitPaths(items, 1)
+	if len(got) != 2 || got[0].Path != "top" || got[1].Path != "first" || items[0].Path != "low" {
+		t.Fatalf("乱序或同频结果异常: %+v", got)
+	}
+	ips := []IPStat{{Date: "a", Requests: 8}, {Date: "a", Requests: 7}, {Date: "b", Requests: 6}}
+	if got := limitIPs(ips, 1); len(got) != 2 || got[1].Date != "b" || limitIPs(ips, 0) != nil {
+		t.Fatalf("按日截取异常: %+v", got)
+	}
+}

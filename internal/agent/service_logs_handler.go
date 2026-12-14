@@ -8,29 +8,17 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/luoye663/nxpanel/internal/agentproto"
 )
 
-type serviceLogRequest struct {
-	Service  string `json:"service"`
-	MaxLines int    `json:"max_lines"`
-}
+type serviceLogRequest = agentproto.ServiceLogRequest
 
-type taskLogListResponse struct {
-	Tasks []taskLogEntry `json:"tasks"`
-}
+type taskLogListResponse = agentproto.TaskLogListResponse
 
-type taskLogEntry struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Label   string `json:"label"`
-	Size    int64  `json:"size"`
-	ModTime string `json:"mod_time"`
-}
+type taskLogEntry = agentproto.TaskLogEntry
 
-type taskLogRequest struct {
-	Name     string `json:"name"`
-	MaxLines int    `json:"max_lines"`
-}
+type taskLogRequest = agentproto.TaskLogRequest
 
 func (s *Server) handleServiceLogTail(w http.ResponseWriter, r *http.Request) {
 	var req serviceLogRequest

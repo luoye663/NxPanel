@@ -24,12 +24,7 @@ func (s *Server) handleRewriteGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.rewriteSvc.Get(r.Context(), siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // handleRewriteUpdate 保存自定义 Location 内容
@@ -46,21 +41,12 @@ func (s *Server) handleRewriteUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.rewriteSvc.Update(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRewriteTemplateList(w http.ResponseWriter, r *http.Request) {
 	result, err := s.rewriteSvc.ListTemplates()
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRewriteTemplateCreate(w http.ResponseWriter, r *http.Request) {
@@ -69,11 +55,7 @@ func (s *Server) handleRewriteTemplateCreate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result, err := s.rewriteSvc.CreateTemplate(&req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRewriteTemplateUpdate(w http.ResponseWriter, r *http.Request) {
@@ -87,11 +69,7 @@ func (s *Server) handleRewriteTemplateUpdate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result, err := s.rewriteSvc.UpdateTemplate(templateID, &req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRewriteTemplateDelete(w http.ResponseWriter, r *http.Request) {
@@ -113,11 +91,7 @@ func (s *Server) handleRewriteTemplatePreview(w http.ResponseWriter, r *http.Req
 		return
 	}
 	result, err := s.rewriteSvc.PreviewTemplate(&req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleRewriteApplyTemplate(w http.ResponseWriter, r *http.Request) {
@@ -131,9 +105,5 @@ func (s *Server) handleRewriteApplyTemplate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	result, err := s.rewriteSvc.ApplyTemplate(r.Context(), siteID, &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }

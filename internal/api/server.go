@@ -149,7 +149,7 @@ func (s *Server) StartPreparedRuntime() error { return s.startRuntime(true) }
 
 func (s *Server) startRuntime(prepared bool) error {
 	if s.opRepo != nil {
-		for _, action := range []string{nginxModuleInstallAction, nginxModuleUninstallAction} {
+		for _, action := range nginxModuleActions {
 			if err := s.opRepo.InterruptAction(s.Context(), action, nginxModuleUnconfirmed, "面板重启前未确认模块操作结果，请刷新模块状态并检查 Nginx"); err != nil {
 				slog.Warn("无法恢复模块任务状态", "error", err)
 			}
@@ -412,18 +412,7 @@ func (a *sslAgentAdapter) SSLInspect(ctx context.Context, certPEM, keyPEM string
 		CertPEM: certPEM,
 		KeyPEM:  keyPEM,
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &ssl.SSLInspectResult{
-		Subject:    resp.Subject,
-		Issuer:     resp.Issuer,
-		NotBefore:  resp.NotBefore,
-		NotAfter:   resp.NotAfter,
-		DNSNames:   resp.DNSNames,
-		CertSHA256: resp.CertSHA256,
-		KeySHA256:  resp.KeySHA256,
-	}, nil
+	return (*ssl.SSLInspectResult)(resp), err
 }
 
 func (a *sslAgentAdapter) SSLInspectFiles(ctx context.Context, certPath, keyPath string) (*ssl.SSLInspectResult, error) {
@@ -431,18 +420,7 @@ func (a *sslAgentAdapter) SSLInspectFiles(ctx context.Context, certPath, keyPath
 		CertPath: certPath,
 		KeyPath:  keyPath,
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &ssl.SSLInspectResult{
-		Subject:    resp.Subject,
-		Issuer:     resp.Issuer,
-		NotBefore:  resp.NotBefore,
-		NotAfter:   resp.NotAfter,
-		DNSNames:   resp.DNSNames,
-		CertSHA256: resp.CertSHA256,
-		KeySHA256:  resp.KeySHA256,
-	}, nil
+	return (*ssl.SSLInspectResult)(resp), err
 }
 
 func (a *sslAgentAdapter) ApplyTransaction(ctx context.Context, req *ssl.TransactionRequest) error {
@@ -479,30 +457,10 @@ func (a *sslAgentAdapter) ReadFile(ctx context.Context, path string) ([]byte, er
 	return decoded, nil
 }
 
+// ACME 和 SSL 使用相同的文件事务。ACME 的 ReadFile 还需要哈希，
+// 读取证书正文时则通过 FilesRead 复用 SSL 的解码逻辑。
 type acmeAgentAdapter struct {
-	client *agentclient.Client
-}
-
-func (a *acmeAgentAdapter) ApplyTransaction(ctx context.Context, req *ssl.TransactionRequest) error {
-	changes := make([]agentclient.FileChangeRequest, len(req.Changes))
-	for i, c := range req.Changes {
-		changes[i] = agentclient.FileChangeRequest{
-			ExpectedHash:  c.ExpectedHash,
-			FollowSymlink: c.FollowSymlink,
-			Type:          c.Type,
-			Path:          c.Path,
-			Target:        c.Target,
-			ContentBase64: c.ContentBase64,
-			Perm:          c.Perm,
-		}
-	}
-	_, err := a.client.ApplyTransaction(ctx, &agentclient.TransactionRequest{
-		OperationID: req.OperationID,
-		Changes:     changes,
-		TestNginx:   req.TestNginx,
-		ReloadNginx: req.ReloadNginx,
-	})
-	return err
+	*sslAgentAdapter
 }
 
 func (a *acmeAgentAdapter) ReadFile(ctx context.Context, path string) ([]byte, string, error) {
@@ -522,15 +480,7 @@ func (a *acmeAgentAdapter) FilesMkdir(ctx context.Context, path string) error {
 }
 
 func (a *acmeAgentAdapter) FilesRead(ctx context.Context, path string) ([]byte, error) {
-	resp, err := a.client.FilesRead(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	decoded, err := base64.StdEncoding.DecodeString(resp.ContentBase64)
-	if err != nil {
-		return nil, fmt.Errorf("解码文件内容失败: %w", err)
-	}
-	return decoded, nil
+	return a.sslAgentAdapter.ReadFile(ctx, path)
 }
 
 type nginxConfigRefresher struct {

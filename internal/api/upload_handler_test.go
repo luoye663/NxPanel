@@ -83,7 +83,7 @@ func TestAPIReceiveUploadRejectsDuplicatePart(t *testing.T) {
 func TestAPIRejectedUploadNeverCallsAgent(t *testing.T) {
 	server := &Server{cfg: &app.Config{API: app.APIConfig{MaxUploadSize: "8"}}}
 	rec := httptest.NewRecorder()
-	server.handleGlobalFilesUpload(rec, apiMultipartUpload(t, 9, false))
+	server.handleFilesUpload(rec, apiMultipartUpload(t, 9, false))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d", rec.Code)
 	}

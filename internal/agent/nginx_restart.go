@@ -30,6 +30,64 @@ type nginxRuntime struct {
 	openProcess                                          func(int) (restartProcess, error)
 }
 
+type versionProbe struct {
+	path   string
+	info   os.FileInfo
+	done   chan struct{}
+	result CmdResult
+}
+
+func (p *versionProbe) matches(path string, info os.FileInfo) bool {
+	return p != nil && p.path == path && os.SameFile(p.info, info) && p.info.ModTime() == info.ModTime() && p.info.Mode() == info.Mode() && p.info.Size() == info.Size()
+}
+
+// 每个执行器只保留当前二进制的一份 -V 结果。等待者可独立取消；失败、
+// 探测中发生替换或执行器设置变化时不复用。进程身份和运行配置仍实时核对。
+func (e *NginxExecutor) runtimeVersion(ctx context.Context, bin string) (CmdResult, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return CmdResult{}, err
+		}
+		info, err := os.Stat(bin)
+		if err != nil || !info.Mode().IsRegular() {
+			return e.run(ctx, bin, "-V")
+		}
+		e.mu.Lock()
+		if prev := e.version; prev.matches(bin, info) {
+			done := prev.done
+			if done == nil {
+				e.mu.Unlock()
+				return prev.result, nil
+			}
+			e.mu.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return CmdResult{}, ctx.Err()
+			}
+		}
+		probe := &versionProbe{path: bin, info: info, done: make(chan struct{})}
+		e.version = probe
+		e.mu.Unlock()
+
+		result, err := e.run(ctx, bin, "-V")
+		after, statErr := os.Stat(bin)
+		e.mu.Lock()
+		if e.version == probe {
+			if err == nil && statErr == nil && probe.matches(bin, after) && e.bin == bin {
+				probe.result = result
+			} else {
+				e.version = nil
+			}
+		}
+		close(probe.done)
+		probe.done = nil
+		e.mu.Unlock()
+		return result, err
+	}
+}
+
 func (e *NginxExecutor) loadRuntime(ctx context.Context, procRoot string) (nginxRuntime, CmdResult, error) {
 	e.mu.Lock()
 	runtime := nginxRuntime{procRoot: procRoot, bin: e.bin, conf: e.confPath, testTimeout: e.timeouts.Test, run: e.run, openProcess: openRestartProcess}
@@ -39,7 +97,7 @@ func (e *NginxExecutor) loadRuntime(ctx context.Context, procRoot string) (nginx
 	}
 	versionCtx, cancel := context.WithTimeout(ctx, e.timeouts.Detect)
 	defer cancel()
-	result, err := e.run(versionCtx, runtime.bin, "-V")
+	result, err := e.runtimeVersion(versionCtx, runtime.bin)
 	if err != nil {
 		return runtime, result, fmt.Errorf("无法确认 Nginx 默认配置: %w", err)
 	}
@@ -316,6 +374,17 @@ func sameRuntimeOptions(left, right runtimeOptions) bool {
 }
 
 func (runtime nginxRuntime) restart(ctx context.Context, generation string) (CmdResult, error) {
+	return runtime.restartChecked(ctx, generation, nil)
+}
+
+// 模块切换绑定预检时的服务归属。记录是否发出重启命令，区分配置检查失败与重启结果未知。
+type restartGuard struct {
+	service       string
+	issued        bool
+	manualPIDPath string
+}
+
+func (runtime nginxRuntime) restartChecked(ctx context.Context, generation string, guard *restartGuard) (CmdResult, error) {
 	selection, err := runtime.inspect(ctx)
 	if err != nil {
 		return CmdResult{}, err
@@ -330,8 +399,11 @@ func (runtime nginxRuntime) restart(ctx context.Context, generation string) (Cmd
 	if err != nil {
 		return CmdResult{}, err
 	}
+	if guard != nil && (selection.status.OtherActionsBlocked || guard.service != service) {
+		return CmdResult{}, runtimeConflict("模块切换的重启目标已变化")
+	}
 	if service == "" {
-		return runtime.restartManual(ctx, selection)
+		return runtime.restartManual(ctx, selection, guard)
 	}
 	if len(selection.status.Instances) > 1 {
 		if _, err := runtime.checkPIDFiles(selection, selection.options, selection.master.pid, false); err != nil {
@@ -353,6 +425,12 @@ func (runtime nginxRuntime) restart(ctx context.Context, generation string) (Cmd
 	}
 	if currentService, err := runtime.restartService(ctx, current); err != nil || currentService != service {
 		return CmdResult{}, runtimeConflict("重启目标所属服务已变化，请刷新状态后重试")
+	}
+	if guard != nil {
+		if current.status.OtherActionsBlocked {
+			return CmdResult{}, runtimeConflict("重启前出现其他 Nginx 实例")
+		}
+		guard.issued = true
 	}
 	if service == nginxS6Service {
 		result, err = runtime.run(ctx, "/command/s6-svc", "-r", service)

@@ -3,6 +3,8 @@
 package agent
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -93,4 +95,55 @@ func parseModuleSource(feed, keys string, container bool) moduleSource {
 		source.base = address.String()
 	}
 	return source
+}
+
+// devCrossSourceManaged 仅在非生产（module_dev）构建下生效：
+// 当当前 Agent 使用正式源、而 nginx.conf 仍引用本地测试源目录且存在已安装测试模块时，
+// 允许以只读识别与卸载的方式清理测试源模块（禁止混源安装或切换）。
+func devCrossSourceManaged(source moduleSource, instance moduleRuntime) (map[string]managedModule, moduleSource, bool) {
+	if source.test {
+		return nil, source, false
+	}
+	testSource := moduleSource{test: true}
+	if bytes.Count(instance.conf, []byte(moduleIncludeMark)) != 1 || !bytes.HasPrefix(instance.conf, []byte(testSource.includeBlock())) {
+		return nil, source, false
+	}
+	managed, err := testSource.managedModules(instance)
+	if err != nil || len(managed) == 0 {
+		return nil, source, false
+	}
+	return managed, testSource, true
+}
+
+// devFallbackUninstallOffer 仅在非生产（module_dev）构建下对非 fixture 测试源生效：
+// 当开发测试密钥被删除、轮换或跨源切换导致无法核验离线卸载凭据时，
+// 仍严格校验托管片段与磁盘 .so 的 SHA-256 对应关系，仅放行卸载操作（不放行版本切换）。
+func devFallbackUninstallOffer(ctx context.Context, source moduleSource, offer *moduleOffer, target nginxmodule.Target, originalErr error) (string, error) {
+	if !source.test || source.fixture || offer == nil || offer.managed.path == "" {
+		return "", originalErr
+	}
+	digest, err := fingerprintModuleBinary(ctx, offer.managed.path)
+	if err != nil {
+		return "", originalErr
+	}
+	return buildDevFallbackUninstallOffer(source, offer, target, digest, originalErr)
+}
+
+func buildDevFallbackUninstallOffer(source moduleSource, offer *moduleOffer, target nginxmodule.Target, digest string, originalErr error) (string, error) {
+	if !source.test || source.fixture || offer == nil || offer.managed.path == "" {
+		return "", originalErr
+	}
+	if !nginxmodule.ValidDigest(digest) || offer.managed.path != source.assetPath(offer.module.ID, digest) {
+		return "", originalErr
+	}
+	offer.asset = nginxmodule.Asset{
+		Module:  offer.module.ID,
+		Version: "测试源（未核验）",
+		SHA256:  digest,
+		Target:  target,
+	}
+	offer.target = target
+	offer.path = offer.managed.path
+	offer.identity = "dev-uninstall " + offer.module.ID + " " + digest + " " + offer.managed.identity()
+	return fmt.Sprintf("非生产模式：测试源凭据或密钥不可核验（%s），当前仅允许卸载", originalErr.Error()), nil
 }

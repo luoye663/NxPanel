@@ -258,15 +258,8 @@ func SetMaintenance(content, primary string, domains []string, id, pagePath stri
 			if !hasACME {
 				localBlock = strings.Replace(block, "\n    "+MaintenanceEnd, "\n    location ^~ /.well-known/acme-challenge/ { return 404; }\n    "+MaintenanceEnd, 1)
 			}
-			// Locate the opening brace from the lexer, not a quoted/comment brace.
-			tokens, err := lex(base[d.start:d.end])
-			if err != nil {
-				return err
-			}
-			if len(tokens) < 2 || tokens[1].sigil != '{' {
-				return fmt.Errorf("invalid server opening")
-			}
-			offsets = append(offsets, insertion{d.start + tokens[1].end, localBlock})
+			// 复用词法分析得到的左括号末尾，忽略引号和注释中的括号。
+			offsets = append(offsets, insertion{d.openEnd, localBlock})
 		}
 		return nil
 	}

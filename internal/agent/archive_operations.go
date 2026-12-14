@@ -57,6 +57,28 @@ func walkArchiveSources(ctx context.Context, paths []string, fn func(string, os.
 }
 
 func writeZipSources(ctx context.Context, zw *zip.Writer, paths []string, b *archiveBudget) error {
+	return writeArchiveSources(ctx, paths, b, func(info os.FileInfo, name string) (io.Writer, error) {
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return nil, err
+		}
+		header.Name = name
+		return zw.CreateHeader(header)
+	})
+}
+
+func writeTarSources(ctx context.Context, tw *tar.Writer, paths []string, b *archiveBudget) error {
+	return writeArchiveSources(ctx, paths, b, func(info os.FileInfo, name string) (io.Writer, error) {
+		header, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return nil, err
+		}
+		header.Name = name
+		return tw, tw.WriteHeader(header)
+	})
+}
+
+func writeArchiveSources(ctx context.Context, paths []string, b *archiveBudget, header func(os.FileInfo, string) (io.Writer, error)) error {
 	return walkArchiveSources(ctx, paths, func(path string, info os.FileInfo, name string) error {
 		size := info.Size()
 		if info.IsDir() {
@@ -65,15 +87,10 @@ func writeZipSources(ctx context.Context, zw *zip.Writer, paths []string, b *arc
 		if err := b.checkEntry(name, size); err != nil {
 			return err
 		}
-		header, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		header.Name = name
 		if info.IsDir() {
-			header.Name += "/"
+			name += "/"
 		}
-		entry, err := zw.CreateHeader(header)
+		dst, err := header(info, name)
 		if err != nil || info.IsDir() {
 			return err
 		}
@@ -81,43 +98,30 @@ func writeZipSources(ctx context.Context, zw *zip.Writer, paths []string, b *arc
 		if err != nil {
 			return err
 		}
-		_, copyErr := copyArchiveInput(ctx, entry, file, b, info.Size())
-		closeErr := file.Close()
-		return joinCopyCloseErrors(copyErr, closeErr)
-	})
-}
-
-func writeTarSources(ctx context.Context, tw *tar.Writer, paths []string, b *archiveBudget) error {
-	return walkArchiveSources(ctx, paths, func(path string, info os.FileInfo, name string) error {
-		size := info.Size()
-		if info.IsDir() {
-			size = 0
-		}
-		if err := b.checkEntry(name, size); err != nil {
-			return err
-		}
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = name
-		if info.IsDir() {
-			header.Name += "/"
-		}
-		if err := tw.WriteHeader(header); err != nil || info.IsDir() {
-			return err
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		_, copyErr := copyArchiveInput(ctx, tw, file, b, info.Size())
-		closeErr := file.Close()
-		return joinCopyCloseErrors(copyErr, closeErr)
+		_, err = copyArchiveInput(ctx, dst, file, b, size)
+		return joinCopyCloseErrors(err, file.Close())
 	})
 }
 
 func compressToZipWithLimits(parent context.Context, paths []string, outputPath string, limits archiveLimits) error {
+	return compressArchive(parent, paths, outputPath, limits, func(ctx context.Context, out io.Writer, paths []string, b *archiveBudget) error {
+		zw := zip.NewWriter(out)
+		err := writeZipSources(ctx, zw, paths, b)
+		return joinCopyCloseErrors(err, zw.Close())
+	})
+}
+
+func compressToTarGzWithLimits(parent context.Context, paths []string, outputPath string, limits archiveLimits) error {
+	return compressArchive(parent, paths, outputPath, limits, func(ctx context.Context, out io.Writer, paths []string, b *archiveBudget) error {
+		gw := gzip.NewWriter(out)
+		tw := tar.NewWriter(gw)
+		err := writeTarSources(ctx, tw, paths, b)
+		// 先写完 tar 尾部，再刷新 gzip；关闭失败不能发布临时文件。
+		return joinCopyCloseErrors(err, tw.Close(), gw.Close())
+	})
+}
+
+func compressArchive(parent context.Context, paths []string, outputPath string, limits archiveLimits, write func(context.Context, io.Writer, []string, *archiveBudget) error) error {
 	for _, source := range paths {
 		if pathsOverlap(source, outputPath) {
 			return fmt.Errorf("输出路径不能与压缩源重叠")
@@ -137,17 +141,11 @@ func compressToZipWithLimits(parent context.Context, paths []string, outputPath 
 		}
 	}()
 	b := newArchiveBudget(limits)
-	zw := zip.NewWriter(&budgetWriter{dst: tmp, budget: b})
-	if err := writeZipSources(ctx, zw, paths, b); err != nil {
-		_ = zw.Close()
-		_ = tmp.Close()
+	err = write(ctx, &budgetWriter{dst: tmp, budget: b}, paths, b)
+	if err := joinCopyCloseErrors(err, tmp.Close()); err != nil {
 		return err
 	}
-	if err := zw.Close(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, outputPath); err != nil {
@@ -157,169 +155,126 @@ func compressToZipWithLimits(parent context.Context, paths []string, outputPath 
 	return nil
 }
 
-func compressToTarGzWithLimits(parent context.Context, paths []string, outputPath string, limits archiveLimits) error {
-	for _, source := range paths {
-		if pathsOverlap(source, outputPath) {
-			return fmt.Errorf("输出路径不能与压缩源重叠")
-		}
+// 预检与实际解压分别打开文件、逐条验证路径和类型，并独立计量，避免仅依赖预检时的元数据。
+type extractionPass struct {
+	preflight bool
+	created   []string
+}
+
+func extractArchive(archivePath, destDir string, limits archiveLimits, walk func(*extractionPass, *archiveBudget) error) error {
+	if pathsOverlap(archivePath, destDir) {
+		return fmt.Errorf("压缩包路径与解压目录不能重叠")
 	}
-	ctx, cancel := context.WithTimeout(parent, limits.timeout)
-	defer cancel()
-	tmp, err := os.CreateTemp(filepath.Dir(outputPath), ".nxpanel-archive-*.tmp")
-	if err != nil {
+	if _, err := checkArchiveFileSize(archivePath, limits); err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	ok := false
+	if err := walk(&extractionPass{preflight: true}, newArchiveBudget(limits)); err != nil {
+		return err
+	}
+	if _, err := checkArchiveFileSize(archivePath, limits); err != nil {
+		return err
+	}
+	pass := &extractionPass{}
+	success := false
 	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
+		if !success {
+			cleanupExtractedPaths(pass.created, destDir)
 		}
 	}()
-	b := newArchiveBudget(limits)
-	gw := gzip.NewWriter(&budgetWriter{dst: tmp, budget: b})
-	tw := tar.NewWriter(gw)
-	if err := writeTarSources(ctx, tw, paths, b); err != nil {
-		_ = tw.Close()
-		_ = gw.Close()
-		_ = tmp.Close()
+	err := walk(pass, newArchiveBudget(limits))
+	success = err == nil
+	return err
+}
+
+func (p *extractionPass) mkdir(target string) error {
+	if p.preflight {
+		return nil
+	}
+	_, statErr := os.Stat(target)
+	if err := os.MkdirAll(target, 0755); err != nil {
 		return err
 	}
-	if err := tw.Close(); err != nil {
-		_ = gw.Close()
-		_ = tmp.Close()
+	if os.IsNotExist(statErr) {
+		p.created = append(p.created, target)
+	}
+	return nil
+}
+
+func (p *extractionPass) file(ctx context.Context, target string, mode os.FileMode, src io.Reader, b *archiveBudget, size int64) error {
+	if p.preflight {
+		// tar 预检也要实际读取数据，限制解压字节与压缩比。
+		_, err := copyArchiveOutput(ctx, io.Discard, src, b, size)
 		return err
 	}
-	if err := gw.Close(); err != nil {
-		_ = tmp.Close()
+	_, statErr := os.Stat(target)
+	if err := extractEntryAtomically(ctx, target, mode, src, b, size); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	if os.IsNotExist(statErr) {
+		p.created = append(p.created, target)
 	}
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return err
-	}
-	ok = true
 	return nil
 }
 
 func extractZipWithLimits(ctx context.Context, policy *PathPolicy, archivePath, destDir string, limits archiveLimits) error {
-	if pathsOverlap(archivePath, destDir) {
-		return fmt.Errorf("压缩包路径与解压目录不能重叠")
-	}
-	if err := preflightZip(ctx, policy, archivePath, destDir, limits); err != nil {
-		return err
-	}
-	if _, err := checkArchiveFileSize(archivePath, limits); err != nil {
-		return err
-	}
-	r, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return fmt.Errorf("打开压缩包失败: %w", err)
-	}
-	defer r.Close()
-	b := newArchiveBudget(limits)
-	created := make([]string, 0, len(r.File))
-	success := false
-	defer func() {
-		if !success {
-			cleanupExtractedPaths(created, destDir)
-		}
-	}()
-	for _, entry := range r.File {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if entry.FileInfo().Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("不允许解压符号链接条目: %s", entry.Name)
-		}
-		if !entry.FileInfo().IsDir() && !entry.Mode().IsRegular() {
-			return fmt.Errorf("不允许解压特殊条目: %s", entry.Name)
-		}
-		size := int64(entry.UncompressedSize64)
-		if uint64(size) != entry.UncompressedSize64 {
-			return budgetError("entry is too large: %s", entry.Name)
-		}
-		if err := b.checkEntry(entry.Name, size); err != nil {
-			return err
-		}
-		if err := b.checkRatio(size, int64(entry.CompressedSize64), entry.Name); err != nil && !entry.FileInfo().IsDir() {
-			return err
-		}
-		target, err := safeExtractTarget(policy, destDir, entry.Name)
+	return extractArchive(archivePath, destDir, limits, func(pass *extractionPass, b *archiveBudget) error {
+		r, err := zip.OpenReader(archivePath)
 		if err != nil {
-			return err
+			return fmt.Errorf("打开压缩包失败: %w", err)
 		}
-		if entry.FileInfo().IsDir() {
-			_, statErr := os.Stat(target)
-			if err := os.MkdirAll(target, 0755); err != nil {
-				return err
-			}
-			if os.IsNotExist(statErr) {
-				created = append(created, target)
-			}
-			continue
-		}
-		src, err := entry.Open()
-		if err != nil {
-			return err
-		}
-		_, statErr := os.Stat(target)
-		copyErr := extractEntryAtomically(ctx, target, entry.Mode(), src, b, size)
-		closeErr := src.Close()
-		if err := joinCopyCloseErrors(copyErr, closeErr); err != nil {
-			return err
-		}
-		if os.IsNotExist(statErr) {
-			created = append(created, target)
-		}
-	}
-	success = true
-	return nil
-}
+		defer r.Close()
 
-func preflightZip(ctx context.Context, policy *PathPolicy, archivePath, destDir string, limits archiveLimits) error {
-	if _, err := checkArchiveFileSize(archivePath, limits); err != nil {
-		return err
-	}
-	r, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return fmt.Errorf("打开压缩包失败: %w", err)
-	}
-	defer r.Close()
-	b := newArchiveBudget(limits)
-	for _, entry := range r.File {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		info := entry.FileInfo()
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("不允许解压符号链接条目: %s", entry.Name)
-		}
-		if !info.IsDir() && !info.Mode().IsRegular() {
-			return fmt.Errorf("不允许解压特殊条目: %s", entry.Name)
-		}
-		size := int64(entry.UncompressedSize64)
-		if uint64(size) != entry.UncompressedSize64 {
-			return budgetError("entry is too large: %s", entry.Name)
-		}
-		if err := b.checkEntry(entry.Name, size); err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			if err := b.checkRatio(size, int64(entry.CompressedSize64), entry.Name); err != nil {
+		for _, entry := range r.File {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := b.addExtracted(size); err != nil {
+			info := entry.FileInfo()
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("不允许解压符号链接条目: %s", entry.Name)
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				return fmt.Errorf("不允许解压特殊条目: %s", entry.Name)
+			}
+			size := int64(entry.UncompressedSize64)
+			if uint64(size) != entry.UncompressedSize64 {
+				return budgetError("entry is too large: %s", entry.Name)
+			}
+			if err := b.checkEntry(entry.Name, size); err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				if err := b.checkRatio(size, int64(entry.CompressedSize64), entry.Name); err != nil {
+					return err
+				}
+			}
+			target, err := safeExtractTarget(policy, destDir, entry.Name)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if err := pass.mkdir(target); err != nil {
+					return err
+				}
+				continue
+			}
+			// ZIP 预检先核算声明大小，正式复制时用独立预算检查实际输出。
+			if pass.preflight {
+				if err := b.addExtracted(size); err != nil {
+					return err
+				}
+				continue
+			}
+			reader, err := entry.Open()
+			if err != nil {
+				return err
+			}
+			copyErr := pass.file(ctx, target, entry.Mode(), reader, b, size)
+			if err := joinCopyCloseErrors(copyErr, reader.Close()); err != nil {
 				return err
 			}
 		}
-		if _, err := safeExtractTarget(policy, destDir, entry.Name); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 type countingReader struct {
@@ -334,147 +289,67 @@ func (r *countingReader) Read(p []byte) (int, error) {
 }
 
 func extractTarWithLimits(ctx context.Context, policy *PathPolicy, archivePath, destDir string, gzipped bool, limits archiveLimits) error {
-	if pathsOverlap(archivePath, destDir) {
-		return fmt.Errorf("压缩包路径与解压目录不能重叠")
-	}
-	if err := preflightTar(ctx, policy, archivePath, destDir, gzipped, limits); err != nil {
-		return err
-	}
-	if _, err := checkArchiveFileSize(archivePath, limits); err != nil {
-		return err
-	}
-	file, err := os.Open(archivePath)
-	if err != nil {
-		return fmt.Errorf("打开压缩包失败: %w", err)
-	}
-	defer file.Close()
-	compressed := &countingReader{r: file}
-	var reader io.Reader = compressed
-	var gr *gzip.Reader
-	if gzipped {
-		gr, err = gzip.NewReader(compressed)
+	return extractArchive(archivePath, destDir, limits, func(pass *extractionPass, b *archiveBudget) error {
+		file, err := os.Open(archivePath)
 		if err != nil {
-			return err
+			return fmt.Errorf("打开压缩包失败: %w", err)
 		}
-		defer gr.Close()
-		reader = gr
-	}
-	b := newArchiveBudget(limits)
-	tr := tar.NewReader(reader)
-	created := []string{}
-	success := false
-	defer func() {
-		if !success {
-			cleanupExtractedPaths(created, destDir)
-		}
-	}()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("读取 tar 条目失败: %w", err)
-		}
-		if err := b.checkEntry(header.Name, header.Size); err != nil {
-			return err
-		}
-		target, err := safeExtractTarget(policy, destDir, header.Name)
-		if err != nil {
-			return err
-		}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			_, statErr := os.Stat(target)
-			if err := os.MkdirAll(target, 0755); err != nil {
-				return err
-			}
-			if os.IsNotExist(statErr) {
-				created = append(created, target)
-			}
-		case tar.TypeReg, tar.TypeRegA:
-			_, statErr := os.Stat(target)
-			if err := extractEntryAtomically(ctx, target, os.FileMode(header.Mode), tr, b, header.Size); err != nil {
-				return err
-			}
-			if os.IsNotExist(statErr) {
-				created = append(created, target)
-			}
-			if gzipped {
-				if err := b.checkRatio(b.extracted, compressed.n, header.Name); err != nil {
-					return err
+		defer file.Close()
+		compressed := &countingReader{r: file}
+		var reader io.Reader = compressed
+		var gr *gzip.Reader
+		if gzipped {
+			gr, err = gzip.NewReader(compressed)
+			if err != nil {
+				if pass.preflight {
+					return fmt.Errorf("创建 gzip 读取器失败: %w", err)
 				}
+				return err
 			}
-		case tar.TypeSymlink, tar.TypeLink:
-			return fmt.Errorf("不允许解压链接条目: %s", header.Name)
-		default:
-			return fmt.Errorf("不允许解压特殊条目: %s", header.Name)
+			defer gr.Close()
+			reader = gr
 		}
-	}
-	success = true
-	return nil
-}
 
-func preflightTar(ctx context.Context, policy *PathPolicy, archivePath, destDir string, gzipped bool, limits archiveLimits) error {
-	if _, err := checkArchiveFileSize(archivePath, limits); err != nil {
-		return err
-	}
-	file, err := os.Open(archivePath)
-	if err != nil {
-		return fmt.Errorf("打开压缩包失败: %w", err)
-	}
-	defer file.Close()
-	compressed := &countingReader{r: file}
-	var reader io.Reader = compressed
-	var gr *gzip.Reader
-	if gzipped {
-		gr, err = gzip.NewReader(compressed)
-		if err != nil {
-			return fmt.Errorf("创建 gzip 读取器失败: %w", err)
-		}
-		defer gr.Close()
-		reader = gr
-	}
-	b := newArchiveBudget(limits)
-	tr := tar.NewReader(reader)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		header, err := tr.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("读取 tar 条目失败: %w", err)
-		}
-		if err := b.checkEntry(header.Name, header.Size); err != nil {
-			return err
-		}
-		if _, err := safeExtractTarget(policy, destDir, header.Name); err != nil {
-			return err
-		}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			continue
-		case tar.TypeReg, tar.TypeRegA:
-			if _, err := copyArchiveOutput(ctx, io.Discard, tr, b, header.Size); err != nil {
+		tr := tar.NewReader(reader)
+		for {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if gzipped {
-				if err := b.checkRatio(b.extracted, compressed.n, header.Name); err != nil {
+			header, err := tr.Next()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("读取 tar 条目失败: %w", err)
+			}
+			if err := b.checkEntry(header.Name, header.Size); err != nil {
+				return err
+			}
+			target, err := safeExtractTarget(policy, destDir, header.Name)
+			if err != nil {
+				return err
+			}
+			switch header.Typeflag {
+			case tar.TypeDir:
+				if err := pass.mkdir(target); err != nil {
 					return err
 				}
+			case tar.TypeReg, tar.TypeRegA:
+				if err := pass.file(ctx, target, os.FileMode(header.Mode), tr, b, header.Size); err != nil {
+					return err
+				}
+				if gzipped {
+					if err := b.checkRatio(b.extracted, compressed.n, header.Name); err != nil {
+						return err
+					}
+				}
+			case tar.TypeSymlink, tar.TypeLink:
+				return fmt.Errorf("不允许解压链接条目: %s", header.Name)
+			default:
+				return fmt.Errorf("不允许解压特殊条目: %s", header.Name)
 			}
-		case tar.TypeSymlink, tar.TypeLink:
-			return fmt.Errorf("不允许解压链接条目: %s", header.Name)
-		default:
-			return fmt.Errorf("不允许解压特殊条目: %s", header.Name)
 		}
-	}
+	})
 }
 
 func extractEntryAtomically(ctx context.Context, target string, mode os.FileMode, src io.Reader, b *archiveBudget, size int64) error {

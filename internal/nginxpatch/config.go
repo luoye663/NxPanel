@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/luoye663/nxpanel/internal/nginxsyntax"
 )
 
 const MaxConfigBytes = 2 << 20
@@ -24,6 +26,7 @@ type directive struct {
 	children   []directive
 	start, end int
 	block      bool
+	openEnd    int
 }
 
 // CertificateReference contains paths and identity only, never PEM material.
@@ -40,18 +43,34 @@ func Hash(content string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// InspectCertificate requires a unique certificate target for an explicit name.
-// Plain HTTP siblings are ignored; includes, inherited references and
-// multi-certificate servers remain read-only.
+// CertificateIndex 只在一次操作内复用。偏移和哈希绑定同一份不可变原文，
+// 不跨请求保存，实际应用时仍须由 Agent 验证文件和依赖的 ExpectedHash。
+type CertificateIndex struct {
+	content, hash string
+	server        directive
+	err           error
+}
+
+func (idx *CertificateIndex) Size() int { return len(idx.content) }
+
+func IndexCertificate(content, domain string) *CertificateIndex {
+	server, err := locateCertificate(content, domain)
+	return &CertificateIndex{content: content, hash: Hash(content), server: server, err: err}
+}
+
 func InspectCertificate(content, domain string) CertificateReference {
-	ref := CertificateReference{FileHash: Hash(content)}
-	s, err := locateCertificate(content, domain)
-	if err != nil {
-		ref.ReadOnlyReason = err.Error()
+	return IndexCertificate(content, domain).Inspect()
+}
+func (idx *CertificateIndex) Inspect() CertificateReference { return idx.inspect(false) }
+
+func (idx *CertificateIndex) inspect(resolved bool) CertificateReference {
+	ref := CertificateReference{FileHash: idx.hash}
+	if idx.err != nil {
+		ref.ReadOnlyReason = idx.err.Error()
 		return ref
 	}
-	ref.ServerHash = Hash(content[s.start:s.end])
-	cert, key, err := certificatePair(s)
+	ref.ServerHash = Hash(idx.content[idx.server.start:idx.server.end])
+	cert, key, err := certificatePairResolved(idx.server, resolved)
 	if err != nil {
 		ref.ReadOnlyReason = err.Error()
 		return ref
@@ -60,26 +79,32 @@ func InspectCertificate(content, domain string) CertificateReference {
 	return ref
 }
 
-// ReplaceCertificate changes only the two argument spans from the confirmed
-// file version. Callers must also pass expectedHash to the Agent transaction.
 func ReplaceCertificate(content, domain, expectedHash, certPath, keyPath string) (string, error) {
-	if expectedHash == "" || Hash(content) != expectedHash {
+	return IndexCertificate(content, domain).replace(expectedHash, certPath, keyPath, false)
+}
+
+func (idx *CertificateIndex) replace(expectedHash, certPath, keyPath string, resolved bool) (string, error) {
+	if expectedHash == "" || idx.hash != expectedHash {
 		return "", fmt.Errorf("configuration changed since preview")
 	}
 	if !staticPath(certPath) || !staticPath(keyPath) || certPath == keyPath {
+		if resolved {
+			return "", fmt.Errorf("invalid static certificate paths")
+		}
 		return "", fmt.Errorf("replacement requires distinct static absolute paths")
 	}
-	s, err := locateCertificate(content, domain)
+	if idx.err != nil {
+		return "", idx.err
+	}
+	cert, key, err := certificatePairResolved(idx.server, resolved)
 	if err != nil {
 		return "", err
 	}
-	cert, key, err := certificatePair(s)
-	if err != nil {
-		return "", err
-	}
-	// Replace right-to-left so the second span retains its original offsets.
+	content := idx.content
+	// 按原文顺序拼接两个路径区间，保留所有其他字节。
 	if cert.start > key.start {
-		return content[:key.start] + keyPath + content[key.end:cert.start] + certPath + content[cert.end:], nil
+		cert, key = key, cert
+		certPath, keyPath = keyPath, certPath
 	}
 	return content[:cert.start] + certPath + content[cert.end:key.start] + keyPath + content[key.end:], nil
 }
@@ -94,10 +119,6 @@ func staticPath(path string) bool {
 		}
 	}
 	return true
-}
-
-func certificatePair(s directive) (token, token, error) {
-	return certificatePairResolved(s, false)
 }
 
 func certificatePairResolved(s directive, resolved bool) (token, token, error) {
@@ -159,11 +180,13 @@ func ValidateCertificateRuntime(dump string) error {
 // CertificateIncludes enumerates only literal includes owned by the selected
 // server. Callers must read and hash every returned file through the Agent.
 func CertificateIncludes(content, domain string) ([]string, error) {
-	s, err := locateCertificate(content, domain)
-	if err != nil {
-		return nil, err
+	return IndexCertificate(content, domain).Includes()
+}
+func (idx *CertificateIndex) Includes() ([]string, error) {
+	if idx.err != nil {
+		return nil, idx.err
 	}
-	return includePaths(s.children)
+	return includePaths(idx.server.children)
 }
 
 // InspectIncludeFragment refuses certificate or server declarations in an
@@ -215,41 +238,16 @@ func includePaths(ds []directive) ([]string, error) {
 // InspectResolvedCertificate is safe only after checking the complete bounded
 // include graph with InspectIncludeFragment and Agent path validation.
 func InspectResolvedCertificate(content, domain string) CertificateReference {
-	ref := CertificateReference{FileHash: Hash(content)}
-	s, err := locateCertificate(content, domain)
-	if err != nil {
-		ref.ReadOnlyReason = err.Error()
-		return ref
-	}
-	ref.ServerHash = Hash(content[s.start:s.end])
-	cert, key, err := certificatePairResolved(s, true)
-	if err != nil {
-		ref.ReadOnlyReason = err.Error()
-		return ref
-	}
-	ref.CertPath = cert.value
-	ref.KeyPath = key.value
-	return ref
+	return IndexCertificate(content, domain).InspectResolved()
+}
+
+// InspectResolved 与 ReplaceResolved 仅在 Agent 已检查整个 include 依赖图后调用。
+func (idx *CertificateIndex) InspectResolved() CertificateReference { return idx.inspect(true) }
+func (idx *CertificateIndex) ReplaceResolved(expectedHash, certPath, keyPath string) (string, error) {
+	return idx.replace(expectedHash, certPath, keyPath, true)
 }
 func ReplaceResolvedCertificate(content, domain, expectedHash, certPath, keyPath string) (string, error) {
-	if expectedHash == "" || Hash(content) != expectedHash {
-		return "", fmt.Errorf("configuration changed since preview")
-	}
-	if !staticPath(certPath) || !staticPath(keyPath) || certPath == keyPath {
-		return "", fmt.Errorf("invalid static certificate paths")
-	}
-	s, err := locateCertificate(content, domain)
-	if err != nil {
-		return "", err
-	}
-	cert, key, err := certificatePairResolved(s, true)
-	if err != nil {
-		return "", err
-	}
-	if cert.start > key.start {
-		return content[:key.start] + keyPath + content[key.end:cert.start] + certPath + content[cert.end:], nil
-	}
-	return content[:cert.start] + certPath + content[cert.end:key.start] + keyPath + content[key.end:], nil
+	return IndexCertificate(content, domain).ReplaceResolved(expectedHash, certPath, keyPath)
 }
 
 func locate(content, domain string) (directive, error) {
@@ -397,11 +395,12 @@ func parse(content string) ([]directive, error) {
 				i++
 				return ds, nil
 			}
+			start := i
 			d := directive{start: tokens[i].start}
 			for i < len(tokens) && tokens[i].sigil == 0 {
-				d.words = append(d.words, tokens[i])
 				i++
 			}
+			d.words = tokens[start:i:i]
 			if len(d.words) == 0 || i == len(tokens) || tokens[i].sigil == '}' {
 				return nil, fmt.Errorf("incomplete directive")
 			}
@@ -409,6 +408,7 @@ func parse(content string) ([]directive, error) {
 			d.end = tokens[i].end
 			i++
 			if d.block {
+				d.openEnd = d.end
 				var err error
 				d.children, err = block(depth + 1)
 				if err != nil {
@@ -428,68 +428,18 @@ func parse(content string) ([]directive, error) {
 
 func lex(s string) ([]token, error) {
 	var ts []token
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c == 0 {
-			return nil, fmt.Errorf("NUL in configuration")
+	err := nginxsyntax.Scan(s, func(t nginxsyntax.Token) error {
+		if t.Kind == '#' {
+			return nil
 		}
-		if strings.ContainsRune(" \t\r\n", rune(c)) {
-			i++
-			continue
+		if len(ts) >= 100000 {
+			return fmt.Errorf("configuration token limit exceeded")
 		}
-		if c == '#' {
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		start := i
-		if strings.ContainsRune("{};", rune(c)) {
-			i++
-			ts = append(ts, token{value: s[start:i], start: start, end: i, sigil: c})
-		} else {
-			var value strings.Builder
-			var quote byte
-			for i < len(s) {
-				c = s[i]
-				if c == 0 {
-					return nil, fmt.Errorf("NUL in configuration")
-				}
-				if quote == 0 && strings.ContainsRune(" \t\r\n{};#", rune(c)) {
-					break
-				}
-				if c == '\\' {
-					i++
-					if i == len(s) {
-						return nil, fmt.Errorf("trailing escape")
-					}
-					// Escaped paths are deliberately not eligible for patching.
-					value.WriteByte('\\')
-					value.WriteByte(s[i])
-					i++
-					continue
-				}
-				if quote == 0 && (c == '\'' || c == '"') {
-					quote = c
-					i++
-					continue
-				}
-				if quote != 0 && c == quote {
-					quote = 0
-					i++
-					continue
-				}
-				value.WriteByte(c)
-				i++
-			}
-			if quote != 0 {
-				return nil, fmt.Errorf("unterminated quote")
-			}
-			ts = append(ts, token{value: value.String(), start: start, end: i})
-		}
-		if len(ts) > 100000 {
-			return nil, fmt.Errorf("configuration token limit exceeded")
-		}
+		ts = append(ts, token{value: t.Value, start: t.Start, end: t.End, sigil: t.Kind})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return ts, nil
 }

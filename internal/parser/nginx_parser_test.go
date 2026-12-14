@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"github.com/luoye663/nxpanel/internal/nginxsyntax"
+	"strings"
 	"testing"
 )
 
@@ -140,8 +142,12 @@ func TestIsServerKeyword(t *testing.T) {
 		{"location", false},
 	}
 	for _, tt := range tests {
-		if got := isServerKeyword(tt.input); got != tt.want {
-			t.Errorf("isServerKeyword(%q) = %v, want %v", tt.input, got, tt.want)
+		line := tt.input
+		if !strings.Contains(line, "{") {
+			line += " {"
+		}
+		if got := len(ParseNginxDump(line+"}")) == 1; got != tt.want {
+			t.Errorf("解析 server 起始行 %q = %v, want %v", tt.input, got, tt.want)
 		}
 	}
 }
@@ -278,7 +284,18 @@ func TestParseDirective(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		d, a := parseDirective(tt.line)
+		var d string
+		var a []string
+		if err := nginxsyntax.Walk(tt.line, func(words []nginxsyntax.Token, end nginxsyntax.Token, depth int) {
+			if len(words) > 0 {
+				d = words[0].Value
+				for _, w := range words[1:] {
+					a = append(a, w.Value)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if d != tt.directive {
 			t.Errorf("directive(%q) = %q, want %q", tt.line, d, tt.directive)
 		}
@@ -291,5 +308,19 @@ func TestParseDirective(t *testing.T) {
 				t.Errorf("args[%d](%q) = %q, want %q", i, tt.line, a[i], tt.args[i])
 			}
 		}
+	}
+}
+
+func TestDumpScopedSpans(t *testing.T) {
+	dump := `# configuration file /etc/example.conf:
+http {
+ upstream pool { server 127.0.0.1; }
+ server { server_name a; root "/srv/a }"; error_log /log/${host}.log; # }
+ location / { root /other; access_log off; }
+ access_log "/logs/a;log"; } server { server_name b; }
+}`
+	servers := ParseNginxDump(dump)
+	if len(servers) != 2 || servers[0].RootPath != "/srv/a }" || servers[0].ErrorLogPath != "/log/${host}.log" || servers[0].AccessLogPath != "/logs/a;log" || strings.Contains(servers[0].RawBlock, "server_name b") || servers[1].SourceFile != "/etc/example.conf" {
+		t.Fatalf("server 范围错误: %+v", servers)
 	}
 }

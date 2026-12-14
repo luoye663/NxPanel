@@ -20,7 +20,7 @@ import (
 )
 
 // newTestDB 创建测试用的内存 SQLite 数据库并执行迁移
-func newTestDB(t *testing.T) *sql.DB {
+func newTestDB(t testing.TB) *sql.DB {
 	t.Helper()
 	database, err := db.Open("file::memory:?cache=shared")
 	if err != nil {
@@ -36,19 +36,7 @@ func newTestDB(t *testing.T) *sql.DB {
 // newTestServer 创建用于测试的 API 服务器
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	cfg := &app.Config{
-		LogLevel: "info",
-		API:      app.APIConfig{Listen: "127.0.0.1:0", LoginPath: "/nx-testgate"},
-		Agent:    app.AgentConfig{SocketPath: "/tmp/test.sock"},
-		Nginx:    app.NginxConfig{ConfPath: "/etc/nginx/nginx.conf"},
-	}
-	database := newTestDB(t)
-	server, err := NewServer(cfg, database)
-	if err != nil {
-		t.Fatalf("创建测试服务器失败: %v", err)
-	}
-	t.Cleanup(server.Close)
-	return server
+	return newTestServerAtSocket(t, "/tmp/test.sock")
 }
 
 func newTestServerWithAgent(t *testing.T) *Server {
@@ -56,6 +44,11 @@ func newTestServerWithAgent(t *testing.T) *Server {
 	socketDir := t.TempDir()
 	socketPath := filepath.Join(socketDir, "agent.sock")
 	startTestAgentServer(t, socketPath)
+	return newTestServerAtSocket(t, socketPath)
+}
+
+func newTestServerAtSocket(t testing.TB, socketPath string) *Server {
+	t.Helper()
 	cfg := &app.Config{
 		LogLevel: "info",
 		API:      app.APIConfig{Listen: "127.0.0.1:0", LoginPath: "/nx-testgate"},

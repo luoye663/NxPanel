@@ -22,11 +22,7 @@ func (s *Server) handleBrandingUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.settingsSvc.UpdateBranding(&req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSettingsDefaultPagesGet(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +64,7 @@ func (s *Server) handleSettingsDefaultSiteUpdate(w http.ResponseWriter, r *http.
 	}
 	requestID := middleware.GetRequestID(r.Context())
 	result, err := s.settingsSvc.UpdateDefaultSite(r.Context(), &req, requestID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSettingsHTTPSHijackGet(w http.ResponseWriter, r *http.Request) {
@@ -91,20 +83,12 @@ func (s *Server) handleSettingsHTTPSHijackUpdate(w http.ResponseWriter, r *http.
 	}
 	requestID := middleware.GetRequestID(r.Context())
 	result, err := s.settingsSvc.UpdateHTTPSHijack(r.Context(), &req, requestID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSettingsLogRotateGet(w http.ResponseWriter, r *http.Request) {
 	result, err := s.settingsSvc.GetLogRotate(r.Context())
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSettingsLogRotateUpdate(w http.ResponseWriter, r *http.Request) {
@@ -114,11 +98,7 @@ func (s *Server) handleSettingsLogRotateUpdate(w http.ResponseWriter, r *http.Re
 	}
 	requestID := middleware.GetRequestID(r.Context())
 	result, err := s.settingsSvc.UpdateLogRotate(r.Context(), &req, requestID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleSecuritySettingsGet(w http.ResponseWriter, r *http.Request) {
@@ -132,9 +112,5 @@ func (s *Server) handleSecuritySettingsUpdate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	result, err := s.settingsSvc.UpdateSecuritySettings(r.Context(), &req)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }

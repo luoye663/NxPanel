@@ -18,11 +18,7 @@ func (s *Server) handleAccessAnalysisSummary(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result, err := s.accessAnalysisSvc.Summary(r.Context(), chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request) {
@@ -34,11 +30,7 @@ func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request
 		return
 	}
 	result, err := s.accessAnalysisSvc.Scan(r.Context(), chi.URLParam(r, "site_id"), req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisJobs(w http.ResponseWriter, r *http.Request) {
@@ -47,11 +39,7 @@ func (s *Server) handleAccessAnalysisJobs(w http.ResponseWriter, r *http.Request
 	}
 	page, pageSize := parsePage(r)
 	result, err := s.accessAnalysisSvc.Jobs(r.Context(), chi.URLParam(r, "site_id"), page, pageSize)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisPaths(w http.ResponseWriter, r *http.Request) {
@@ -59,11 +47,7 @@ func (s *Server) handleAccessAnalysisPaths(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result, err := s.accessAnalysisSvc.Paths(r.Context(), chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisIPs(w http.ResponseWriter, r *http.Request) {
@@ -71,11 +55,7 @@ func (s *Server) handleAccessAnalysisIPs(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result, err := s.accessAnalysisSvc.IPs(r.Context(), chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisEntries(w http.ResponseWriter, r *http.Request) {
@@ -83,11 +63,7 @@ func (s *Server) handleAccessAnalysisEntries(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result, err := s.accessAnalysisSvc.Entries(r.Context(), chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisAnomalies(w http.ResponseWriter, r *http.Request) {
@@ -95,11 +71,7 @@ func (s *Server) handleAccessAnalysisAnomalies(w http.ResponseWriter, r *http.Re
 		return
 	}
 	result, err := s.accessAnalysisSvc.Anomalies(r.Context(), chi.URLParam(r, "site_id"), parseAccessAnalysisQuery(r))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisExport(w http.ResponseWriter, r *http.Request) {
@@ -121,11 +93,7 @@ func (s *Server) handleAccessAnalysisSettingsGet(w http.ResponseWriter, r *http.
 		return
 	}
 	result, err := s.accessAnalysisSvc.Settings(r.Context(), chi.URLParam(r, "site_id"))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisSettingsPut(w http.ResponseWriter, r *http.Request) {
@@ -137,11 +105,7 @@ func (s *Server) handleAccessAnalysisSettingsPut(w http.ResponseWriter, r *http.
 		return
 	}
 	result, err := s.accessAnalysisSvc.SaveSettings(r.Context(), chi.URLParam(r, "site_id"), &req, middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisFormatDetect(w http.ResponseWriter, r *http.Request) {
@@ -153,11 +117,7 @@ func (s *Server) handleAccessAnalysisFormatDetect(w http.ResponseWriter, r *http
 		return
 	}
 	result, err := s.accessAnalysisSvc.DetectFormat(r.Context(), chi.URLParam(r, "site_id"), req.Sample)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisFormatTest(w http.ResponseWriter, r *http.Request) {
@@ -169,11 +129,7 @@ func (s *Server) handleAccessAnalysisFormatTest(w http.ResponseWriter, r *http.R
 		return
 	}
 	result, err := s.accessAnalysisSvc.TestFormat(req.Pattern, req.Sample)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) handleAccessAnalysisFormatOptimize(w http.ResponseWriter, r *http.Request) {
@@ -181,11 +137,7 @@ func (s *Server) handleAccessAnalysisFormatOptimize(w http.ResponseWriter, r *ht
 		return
 	}
 	result, err := s.accessAnalysisSvc.OptimizeFormat(r.Context(), chi.URLParam(r, "site_id"), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 func (s *Server) requireAccessAnalysis(w http.ResponseWriter, r *http.Request) bool {

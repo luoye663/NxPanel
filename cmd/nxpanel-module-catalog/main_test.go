@@ -18,10 +18,12 @@ func TestWriteDeclarativeTestFixture(t *testing.T) {
 	}
 	targetRaw, _ := json.Marshal(target)
 	if err := writeFiles(input, map[string][]byte{
-		"geoip2/docker/target.json":                   targetRaw,
-		"geoip2/docker/" + nginxmodule.Filename:       []byte("geoip2-so"),
-		"fixture-http/docker/target.json":             targetRaw,
-		"fixture-http/docker/ngx_http_test_module.so": []byte("fixture-so"),
+		"geoip2/docker/target.json":                          targetRaw,
+		"geoip2/docker/" + nginxmodule.Filename:              []byte("geoip2-so"),
+		"legacy/fixture-http/docker/target.json":             targetRaw,
+		"legacy/fixture-http/docker/ngx_http_test_module.so": []byte("legacy-fixture-so"),
+		"fixture-http/docker/target.json":                    targetRaw,
+		"fixture-http/docker/ngx_http_test_module.so":        []byte("fixture-so"),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func TestWriteDeclarativeTestFixture(t *testing.T) {
 	if err != nil || floor.Sequence != 9 || len(catalog.Modules) != 2 {
 		t.Fatalf("unexpected fixture catalog: %+v %+v %v", catalog, floor, err)
 	}
-	if len(catalog.Modules[1].Releases) != 2 {
+	if versions := catalog.Modules[1].Releases; len(versions) != 2 || versions[0].Assets[0].SHA256 == versions[1].Assets[0].SHA256 {
 		t.Fatalf("expected 2 releases for fixture-http, got %d", len(catalog.Modules[1].Releases))
 	}
 }

@@ -35,8 +35,8 @@ func (svc *Service) accessPolicyOwnsAuth(siteID string) bool {
 	return svc.accessPolicyManaged != nil && svc.accessPolicyManaged(siteID)
 }
 
-func (svc *Service) rejectLegacyAuth(siteID string, enabled bool, accountIDs []string) error {
-	if svc.accessPolicyOwnsAuth(siteID) && (enabled || len(accountIDs) > 0) {
+func rejectLegacyAuth(managed, enabled bool, accountIDs []string) error {
+	if managed && (enabled || len(accountIDs) > 0) {
 		return app.NewAppError(app.ErrValidationFailed, "该站点已使用统一访问策略，请在访问限制中设置反代密码规则", nil)
 	}
 	return nil

@@ -10,7 +10,8 @@ import (
 )
 
 func Preview(p Policy, req PreviewRequest, ctx RenderContext) (*PreviewResult, error) {
-	if err := Validate(p); err != nil {
+	rules, err := prepareRules(p, ctx.ServerNames)
+	if err != nil {
 		return nil, err
 	}
 	ip, err := netip.ParseAddr(req.IP)
@@ -53,12 +54,11 @@ func Preview(p Policy, req PreviewRequest, ctx RenderContext) (*PreviewResult, e
 	}
 	result := &PreviewResult{Rules: []RulePreview{}, MatchedRuleID: "default", Action: p.DefaultAction}
 	found := false
-	for _, r := range p.Rules {
-		item := RulePreview{ID: r.ID, Conditions: []bool{}, Evaluated: r.Enabled && !r.SourceDisabled && !found}
-		if r.Enabled && !r.SourceDisabled {
+	for _, r := range rules {
+		item := RulePreview{ID: r.ID, Conditions: []bool{}, Evaluated: r.active() && !found}
+		if r.active() {
 			match := r.Match == "all"
-			for _, c := range r.Conditions {
-				c = expandServerNames(c, ctx.ServerNames)
+			for _, c := range r.tests {
 				hit := matches(c, ip, country, uri, req.Referer)
 				item.Conditions = append(item.Conditions, hit)
 				if r.Match == "all" {
@@ -79,13 +79,15 @@ func Preview(p Policy, req PreviewRequest, ctx RenderContext) (*PreviewResult, e
 	result.RequiresAuthentication = result.Action.Type == "auth"
 	return result, nil
 }
-func matches(c Condition, ip netip.Addr, country, uri, referer string) bool {
+func matches(c preparedCondition, ip netip.Addr, country, uri, referer string) bool {
 	hit := false
-	for _, v := range c.Values {
+	if c.Kind == "extension" {
+		uri = strings.ToLower(uri)
+	}
+	for i, v := range c.Values {
 		switch c.Kind {
 		case "ip":
-			p, _ := parseNetwork(v)
-			hit = p.Contains(ip)
+			hit = c.networks[i].Contains(ip)
 		case "country":
 			hit = strings.EqualFold(country, v)
 		case "path":
@@ -95,14 +97,13 @@ func matches(c Condition, ip netip.Addr, country, uri, referer string) bool {
 				hit = strings.HasPrefix(uri, v)
 			}
 		case "extension":
-			hit = strings.HasSuffix(strings.ToLower(uri), "."+strings.ToLower(strings.TrimPrefix(v, ".")))
+			hit = strings.HasSuffix(uri, "."+strings.ToLower(strings.TrimPrefix(v, ".")))
 		case "referer":
 			if v == "blocked" {
 				lower := strings.ToLower(referer)
 				hit = referer != "" && !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")
 			} else {
-				pattern, _ := refererPattern(v)
-				hit = regexp.MustCompile("(?i)" + pattern).MatchString(referer)
+				hit = regexp.MustCompile("(?i)" + c.patterns[i]).MatchString(referer)
 			}
 		}
 		if hit {

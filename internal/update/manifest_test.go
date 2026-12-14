@@ -113,8 +113,8 @@ func TestArchiveVerificationAndMembers(t *testing.T) {
 			if err := CopyPackage(io.Discard, bytes.NewReader(data), asset); err != nil {
 				t.Fatal(err)
 			}
-			if err := CopyPackage(io.Discard, io.MultiReader(bytes.NewReader(data), bytes.NewReader([]byte{0})), asset); err == nil {
-				t.Fatal("accepted extra package data")
+			if err := CopyPackage(io.Discard, io.MultiReader(bytes.NewReader(data), bytes.NewReader([]byte{0})), asset); err != ErrPackageIntegrity {
+				t.Fatalf("extra package data: %v", err)
 			}
 			dir := t.TempDir()
 			if err := unpack(bytes.NewReader(data), dir); fixture.valid != (err == nil) {

@@ -92,40 +92,36 @@ func (r *GeoAccessRepo) ListPendingDisabledSiteIDs() ([]string, error) {
 	return result, rows.Err()
 }
 
+func scanGeoRule(row scanner) (*SiteGeoRule, error) {
+	item := &SiteGeoRule{}
+	var enabled int
+	if err := scanFields(row, &item.ID, &item.SiteID, &item.Name, &item.CountriesJSON, &item.Action,
+		&enabled, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		return nil, err
+	}
+	item.Enabled = enabled == 1
+	return item, nil
+}
+
 func (r *GeoAccessRepo) ListRules(siteID string) ([]*SiteGeoRule, error) {
 	rows, err := r.db.Query(`SELECT id, site_id, name, countries_json, action, enabled, sort_order, created_at, updated_at
 		FROM site_geo_rules WHERE site_id=? ORDER BY sort_order, created_at, id`, siteID)
 	if err != nil {
 		return nil, fmt.Errorf("查询地域规则失败: %w", err)
 	}
-	defer rows.Close()
-	var result []*SiteGeoRule
-	for rows.Next() {
-		item := &SiteGeoRule{}
-		var enabled int
-		if err := rows.Scan(&item.ID, &item.SiteID, &item.Name, &item.CountriesJSON, &item.Action,
-			&enabled, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt); err != nil {
-			return nil, err
-		}
-		item.Enabled = enabled == 1
-		result = append(result, item)
-	}
-	return result, rows.Err()
+	return collectRows(rows, scanGeoRule)
 }
 
 func (r *GeoAccessRepo) GetRule(id string) (*SiteGeoRule, error) {
-	item := &SiteGeoRule{}
-	var enabled int
-	err := r.db.QueryRow(`SELECT id, site_id, name, countries_json, action, enabled, sort_order, created_at, updated_at
-		FROM site_geo_rules WHERE id=?`, id).Scan(&item.ID, &item.SiteID, &item.Name, &item.CountriesJSON,
-		&item.Action, &enabled, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt)
+	item, err := scanGeoRule(r.db.QueryRow(`SELECT id, site_id, name, countries_json, action, enabled, sort_order, created_at, updated_at
+		FROM site_geo_rules WHERE id=?`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("查询地域规则失败: %w", err)
 	}
-	item.Enabled = enabled == 1
+
 	return item, nil
 }
 

@@ -50,7 +50,7 @@ func (s *Service) PrepareSiteCreate(site *repo.Site, original []agentclient.File
 	// hand-written http configuration. Subsequent edits run the complete config
 	// preflight before selecting explicit per-rule authentication.
 	compiled.ServerContent = strings.ReplaceAll(compiled.ServerContent, "auth_basic off;\n", "")
-	policyChanges, err := s.buildFiles(site, p, compiled, nil, map[string]string{}, site.AccessLimitPath, patched)
+	policyChanges, err := s.buildFiles(site, p, compiled, newPolicyInputs([]*repo.AuthAccount{}), site.AccessLimitPath, patched)
 	if err != nil {
 		return nil, err
 	}

@@ -210,3 +210,32 @@ func TestEnrichUpdateStatus_BlockReasons(t *testing.T) {
 		t.Fatalf("expected updater_recheck_required after updater recovery, got %+v", recovered)
 	}
 }
+
+func TestUpgradeDownloadStream(t *testing.T) {
+	server := newTestServer(t)
+	setupTestAdmin(t, server)
+	_, session := parseLoginResponse(t, doLogin(server, "admin", "Test-password-123"))
+	get := func(id string, auth bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, apiTestPath(server, "/system/upgrade/downloads/"+id+"/stream"), nil)
+		if auth {
+			req.AddCookie(&http.Cookie{Name: "openrest_session", Value: session})
+		}
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, req)
+		return w
+	}
+	stream := server.sseHub.CreateSnapshotStream("upgrade:attempt")
+	stream.PublishData("old")
+	stream.PublishDone("prepared")
+	if w := get("attempt", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", w.Code)
+	}
+	server.sseHub.CreateStream("another").PublishDone("private")
+	if w := get("another", true); w.Code != http.StatusNotFound {
+		t.Fatalf("unrelated stream: %d", w.Code)
+	}
+	w := get("attempt", true)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/event-stream" || w.Body.String() != "data: prepared\n\ndata: [DONE]\n\n" || len(server.sseSlots) != 0 {
+		t.Fatalf("replay: %d %q slots=%d", w.Code, w.Body.String(), len(server.sseSlots))
+	}
+}

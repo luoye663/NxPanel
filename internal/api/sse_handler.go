@@ -112,8 +112,10 @@ func sseDataFrame(data string) []byte {
 }
 
 func sseEventFrame(event, data string) []byte {
-	encoded, _ := json.Marshal(map[string]string{"line": data})
-	return []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", event, encoded))
+	encoded, _ := json.Marshal(struct {
+		Line string `json:"line"`
+	}{data})
+	return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", event, encoded)
 }
 
 var sseHeartbeatFrame = []byte(": keep-alive\n\n")

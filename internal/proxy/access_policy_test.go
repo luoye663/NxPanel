@@ -160,9 +160,13 @@ func TestManagedProxySyncInheritsUnifiedAuthentication(t *testing.T) {
 		LocationPath: "/api", UpstreamURL: "http://backend", AuthEnabled: true, AuthHtpasswdPath: "/panel/auth/proxy.htpasswd"}); err != nil {
 		t.Fatal(err)
 	}
-	service.SetAccessPolicyHooks(func(string) bool { return true }, nil)
+	checks := 0
+	service.SetAccessPolicyHooks(func(string) bool { checks++; return true }, nil)
 	if _, err := service.Sync(context.Background(), "site", "request"); err != nil {
 		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("同步期间读取了 %d 次策略归属", checks)
 	}
 	if len(agent.transactions) != 1 {
 		t.Fatal("missing transaction")

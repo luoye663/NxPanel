@@ -22,7 +22,6 @@ import (
 
 	"github.com/luoye663/nxpanel/internal/api/middleware"
 	"github.com/luoye663/nxpanel/internal/app"
-	"github.com/luoye663/nxpanel/internal/nginx"
 	"github.com/luoye663/nxpanel/internal/sites"
 )
 
@@ -154,16 +153,10 @@ func (s *Server) handleSiteDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	site, proxy, ssl, err := s.siteSvc.Get(siteID)
+	site, err := s.siteSvc.Get(r.Context(), siteID)
 	if err != nil {
 		writeAppError(w, r, err)
 		return
-	}
-
-	// For imported sites, lazy-refresh log paths from the actual config file.
-	// This keeps the DB in sync when users edit config files externally.
-	if site.ConfigPath == site.EnabledPath {
-		site, _ = s.siteSvc.RefreshLogPaths(r.Context(), site)
 	}
 
 	var domains []string
@@ -203,20 +196,15 @@ func (s *Server) handleSiteDetail(w http.ResponseWriter, r *http.Request) {
 		AccessLogPath:      site.AccessLogPath,
 		ErrorLogPath:       site.ErrorLogPath,
 		IsImported:         site.ConfigPath == site.EnabledPath,
-		ImportWarnings:     s.siteSvc.ImportWarnings(r.Context(), site),
+		ImportWarnings:     s.siteSvc.ImportWarnings(r.Context(), site.Site),
 		Proxy: &sites.ProxyBrief{
-			Enabled: proxy != nil && proxy.Enabled,
+			Enabled: site.ProxyEnabled,
 		},
 		SSL: &sites.SSLBrief{
-			Enabled: ssl != nil && ssl.Enabled,
+			Enabled: site.SSLEnabled,
 		},
 	}
-	if s.agentClient != nil {
-		// 详情页需要知道 marker 是否完整，用于禁用会修改 Nginx 片段的表单。
-		if content, _, readErr := s.agentClient.ReadFile(r.Context(), site.ConfigPath); readErr == nil {
-			detail.MarkerStatus = nginx.ValidateRequiredMarkers(content, nginx.RequiredSiteMarkers())
-		}
-	}
+	detail.MarkerStatus = site.MarkerStatus
 
 	WriteOK(w, r, detail)
 }
@@ -378,11 +366,7 @@ func writeAppError(w http.ResponseWriter, r *http.Request, err error) {
 
 func (s *Server) handleImportScan(w http.ResponseWriter, r *http.Request) {
 	result, err := s.siteSvc.ImportScan(r.Context(), middleware.GetRequestID(r.Context()))
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, result)
+	writeResult(w, r, result, err)
 }
 
 // ============================================================

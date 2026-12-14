@@ -496,14 +496,14 @@ func TestSyncRebuildsAuthHtpasswdFiles(t *testing.T) {
 
 func TestValidateProxyTimeoutDefaultsAndRange(t *testing.T) {
 	create := &CreateProxyRequest{Name: "defaults", LocationPath: "/", UpstreamURL: "http://service_api:8080", HostHeader: "$host"}
-	if err := validateCreateRequest(create); err != nil {
+	if err := validateProxyRequest(create); err != nil {
 		t.Fatal(err)
 	}
 	if create.ConnectTimeout != 60 || create.SendTimeout != 60 || create.ReadTimeout != 60 {
 		t.Fatalf("create defaults=%d/%d/%d", create.ConnectTimeout, create.SendTimeout, create.ReadTimeout)
 	}
 	update := &UpdateProxyRequest{Name: "defaults", LocationPath: "/", UpstreamURL: "http://service_api:8080", HostHeader: "$host"}
-	if err := validateUpdateRequest(update); err != nil {
+	if err := validateProxyRequest((*CreateProxyRequest)(update)); err != nil {
 		t.Fatal(err)
 	}
 	if update.ConnectTimeout != 60 || update.SendTimeout != 60 || update.ReadTimeout != 60 {
@@ -514,7 +514,7 @@ func TestValidateProxyTimeoutDefaultsAndRange(t *testing.T) {
 		{Name: "too-large", LocationPath: "/", HostHeader: "$host", ConnectTimeout: 60, SendTimeout: 3601, ReadTimeout: 60},
 	}
 	for _, request := range invalid {
-		if err := validateCreateRequest(request); err == nil || err.Code != app.ErrValidationFailed {
+		if err := validateProxyRequest(request); err == nil || err.Code != app.ErrValidationFailed {
 			t.Fatalf("invalid timeouts accepted: %#v err=%v", request, err)
 		}
 	}
@@ -612,4 +612,27 @@ func appErrorCode(err error) string {
 		return appErr.Code
 	}
 	return ""
+}
+
+func TestProxyAccountSelection(t *testing.T) {
+	svc, _, _, _, _ := setupProxyService(t, &proxyTestAgent{})
+	createProxyServiceSite(t, svc, "other")
+	for _, a := range []*repo.AuthAccount{
+		{ID: "global", Username: "global", Scope: "global", Enabled: true},
+		{ID: "foreign", Username: "foreign", Scope: "site", SiteID: "other", Enabled: true},
+		{ID: "disabled", Username: "disabled", Scope: "global"},
+	} {
+		if err := svc.accountRepo.Create(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"", "missing", "foreign", "disabled"} {
+		if _, _, err := svc.validateAuthAccounts("current", []string{id}, true); err == nil {
+			t.Fatalf("接受了无效账户 %q", id)
+		}
+	}
+	accounts, ids, err := svc.validateAuthAccounts("current", []string{" global ", "global", ""}, true)
+	if err != nil || len(accounts) != 1 || len(ids) != 1 || ids[0] != "global" {
+		t.Fatalf("账户去重失败: %v %v", ids, err)
+	}
 }

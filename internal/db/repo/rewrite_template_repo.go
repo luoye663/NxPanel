@@ -23,11 +23,6 @@ func NewRewriteTemplateRepo(db *sql.DB) *RewriteTemplateRepo {
 
 const rewriteTemplateColumns = "id, name, category, description, params_json, template, enabled, sort_order, created_at, updated_at"
 
-// scanner 兼容 *sql.Row 和 *sql.Rows 的 Scan 接口
-type scanner interface {
-	Scan(dest ...any) error
-}
-
 func scanRewriteTemplate(row scanner, t *RewriteTemplate) error {
 	var paramsJSON string
 	var enabled int

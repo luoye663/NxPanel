@@ -45,6 +45,11 @@ target=$(docker run --rm --entrypoint /bin/sh "$image" -ec '
 IFS=$'\t' read -r arch runtime version digest os os_id os_version <<< "$target"
 jq -n --arg arch "$arch" --arg runtime "$runtime" --arg digest "$digest" --arg version "$version" --arg os "$os" \
     '{os:$os,arch:$arch,runtime:$runtime,runtime_version:$version,binary_sha256:$digest}' > "$work/builds/fixture-http/docker/target.json"
+legacy="$artifacts/legacy/ngx_http_nxpanel_fixture_module.so"
+if [[ -s "$legacy" && -z "$incompatible" ]]; then
+    mkdir -p "$work/builds/legacy/fixture-http/docker"
+    cp "$legacy" "$work/builds/fixture-http/docker/target.json" "$work/builds/legacy/fixture-http/docker/"
+fi
 if ! jq -e --slurpfile actual "$work/builds/fixture-http/docker/target.json" \
     'del(.binary_sha256) == ($actual[0] | del(.binary_sha256))' "$artifacts/target.json" >/dev/null; then
     printf 'External module build targets a different OS, architecture or runtime version.\n' >&2
@@ -58,6 +63,11 @@ range_target() {
         '.compatibility = [{os_id:$os_id, arch:$arch, runtime:$runtime, os_version:{min:$os_version,max:$os_version}, runtime_version:{min:$version,max:$version}}]' "$1"
 }
 range_target "$artifacts/target.json" > "$work/builds/geoip2/docker/target.json"
+geo_db=${NXPANEL_GEOIP2_TEST_DB:-}
+if [[ -n "$geo_db" ]]; then
+    mkdir -p "$work/builds/legacy/geoip2/docker"
+    cp "$artifacts/legacy/ngx_http_geoip2_module.so" "$work/builds/geoip2/docker/target.json" "$work/builds/legacy/geoip2/docker/"
+fi
 if [[ -n "$incompatible" ]]; then
     cp "$incompatible/ngx_http_nxpanel_fixture_module.so" "$work/builds/fixture-http/docker/"
     range_target "$incompatible/target.json" > "$work/builds/fixture-http/docker/target.json"
@@ -101,9 +111,9 @@ test -n "$csrf"
 
 list() { curl -ksSf --max-time 26 -b "$cookie" "$api/nginx/modules${1:-}"; }
 available() {
-    local id=${1:-geoip2} requested=${2:-} result tag ticket
+    local id=${1:-geoip2} requested=${2:-} action=${3:-install} result tag ticket
     for attempt in {1..25}; do
-        if result=$(list) && jq -e --arg id "$id" '.data | select(.test_feed and .feed_state == "online") | .modules[] | select(.id == $id and .state == "available" and .action == "install")' <<< "$result" >/dev/null &&
+        if result=$(list) && jq -e --arg id "$id" --arg action "$action" '.data | select(.test_feed and .feed_state == "online") | .modules[] | select(.id == $id and .action == $action)' <<< "$result" >/dev/null &&
             tag=$(curl -ksSf --max-time 26 -b "$cookie" "$api/nginx/modules/releases?id=$id&page=1" | \
                 jq -er --arg requested "$requested" '.data | if $requested != "" then .tags[] | select(. == $requested) else .latest end') &&
             ticket=$(curl -ksSf --max-time 26 -b "$cookie" "$api/nginx/modules/preflight?id=$id&tag=$tag" | jq -ce --arg id "$id" '.data | select(.confirmation) | {id:$id,tag,confirmation}'); then
@@ -183,12 +193,81 @@ test "$(workers)" = "$old_workers"
 mv -- "$work/good.so" "$asset"
 change_module install "$(available)" | expect '.state == "success" and (.script_detail | test("SHA-256 [0-9a-f]{64}$"))'
 docker exec "$panel" apk info -e libmaxminddb >/dev/null
-change_module install "$(available fixture-http v0.0.0)" | expect '.state == "success" and .module_id == "fixture-http" and (.script_detail | contains("版本 v0.0.0"))'
+if [[ -s "$legacy" ]]; then
+    change_module install "$(available fixture-http v0.0.0)" | expect '.state == "success" and (.script_detail | contains("版本 v0.0.0"))'
+else
+    change_module install "$(available fixture-http)" | expect '.state == "success" and .module_id == "fixture-http"'
+fi
 list | expect '.data.test_feed and ([.data.modules[] | select(.state == "enabled" and .loaded)] | length == 2)'
 test "$(docker exec "$panel" /command/s6-svstat -o pid /run/service/nginx-service)" = "$master"
 test "$(workers)" != "$old_workers"
 test "$(main_hash)" != "$before"
 docker exec "$panel" grep -F '/var/lib/nxpanel-nginx-modules-test/' /opt/nxpanel/nginx/nginx.conf >/dev/null
+if [[ -s "$legacy" ]]; then
+    fixture_config=/opt/nxpanel/nginx/conf.d/fixture-version.conf
+    version_response() { docker exec "$panel" wget -qO- http://127.0.0.1:18181/; }
+    current_master() { docker exec "$panel" /command/s6-svstat -o pid /run/service/nginx-service; }
+    before=$(main_hash)
+    docker exec "$panel" sh -ec 'echo "geoip2_proxy_recursive on; server { listen 127.0.0.1:18181; location / { nxpanel_fixture_legacy; } }" > "$1"
+        "$NXPANEL_NGINX_BIN" -c "$NXPANEL_NGINX_CONF_PATH" -s reload' sh "$fixture_config"
+    for attempt in {1..20}; do
+        if [[ $(version_response) == v0.0.0 ]]; then break; fi
+        sleep 0.2
+    done
+    test "$(version_response)" = v0.0.0
+    curl -ksSf -b "$cookie" "$api/nginx/modules/preflight?id=fixture-http&tag=v0.0.0" | expect '.data | (.confirmation | not) and .current_tag == "v0.0.0"'
+    request=$(available fixture-http v1.0.0 switch)
+    change_module install "$request" | expect '.state == "failed"'
+    change_module switch "$request" | expect '.state == "failed" and (.message | contains("nxpanel_fixture_legacy"))'
+    test "$(current_master)" = "$master"
+    test "$(version_response)" = v0.0.0
+    docker exec "$panel" sed -i s/nxpanel_fixture_legacy/nxpanel_fixture_version/ "$fixture_config"
+    for target_tag in v1.0.0 v0.0.0; do
+        change_module switch "$(available fixture-http "$target_tag" switch)" | expect '.state == "success" and .action == "switch"'
+        test "$(current_master)" != "$master"
+        master=$(current_master)
+        test "$(version_response)" = "$target_tag"
+        test "$(main_hash)" = "$before"
+        list | jq -e --arg tag "$target_tag" '.data.modules[] | select(.id == "fixture-http" and .loaded and .current_tag == $tag and .uninstall_confirmation)' >/dev/null
+    done
+    change_module switch "$request" | expect '.state == "failed"'
+    docker exec "$panel" rm "$fixture_config"
+    printf 'Module configuration rollback, upgrade and downgrade passed.\n'
+fi
+# 使用 GeoIP2-Country-Test.mmdb 的固定测试地址，确认共享查询和依赖规则随模块切换保留。
+if [[ -n "$geo_db" ]]; then
+    shared=/opt/nxpanel/nginx/conf.d/05-nxpanel-geoip2.conf
+    docker cp "$geo_db" "$panel:/tmp/Country.mmdb"
+    docker exec -i "$panel" sh -c 'cat > "$1"' sh "$shared" <<'EOF'
+geoip2 "/tmp/Country.mmdb" {
+    $nxpanel_geoip_country source=$http_x_test_ip country iso_code;
+}
+server {
+    listen 127.0.0.1:18182;
+    location / {
+        if ($nxpanel_geoip_country != GB) { return 403; }
+        return 200 $nxpanel_geoip_country;
+    }
+}
+EOF
+    country() { docker exec "$panel" wget -qO- --header='X-Test-IP: 81.2.69.160' http://127.0.0.1:18182/; }
+    geo_hash() { docker exec "$panel" sha256sum "$shared" /tmp/Country.mmdb; }
+    docker exec "$panel" sh -ec '"$NXPANEL_NGINX_BIN" -c "$NXPANEL_NGINX_CONF_PATH" -s reload'
+    for attempt in {1..20}; do
+        if [[ $(country) == GB ]]; then break; fi
+        sleep 0.2
+    done
+    test "$(country)" = GB
+    expected=$(geo_hash)
+    for target_tag in v0.0.0 "$tag"; do
+        change_module switch "$(available geoip2 "$target_tag" switch)" | expect '.state == "success" and .action == "switch"'
+        test "$(country)" = GB
+        test "$(geo_hash)" = "$expected"
+    done
+    master=$(docker exec "$panel" /command/s6-svstat -o pid /run/service/nginx-service)
+    docker exec "$panel" rm "$shared"
+    printf 'GeoIP2 switch with active MMDB lookup and access rule passed.\n'
+fi
 uninstall_request() { list | jq -ce --arg id "${1:-geoip2}" '.data.modules[] | select(.id == $id and .uninstall_confirmation) | {id,confirmation:.uninstall_confirmation}'; }
 request=$(uninstall_request)
 receipt=/var/lib/nxpanel-nginx-modules-test/receipts/geoip2.json
@@ -206,7 +285,7 @@ docker exec "$panel" rm /opt/nxpanel/nginx/conf.d/module-test-dependency.conf
 docker stop "$feed" >/dev/null
 change_module uninstall "$(uninstall_request)" | expect '.state == "success" and .action == "uninstall"'
 list | expect '(.data.modules[] | select(.id == "geoip2") | .loaded | not)'
-docker exec "$panel" sh -ec 'test -f /var/lib/nxpanel-nginx-modules-test/*/geoip2.so'
+docker exec "$panel" test -f "/var/lib/nxpanel-nginx-modules-test/$(sha256sum "$asset" | cut -d ' ' -f1)/geoip2.so"
 test "$(docker exec "$panel" /command/s6-svstat -o pid /run/service/nginx-service)" = "$master"
 change_module uninstall "$(uninstall_request fixture-http)" | expect '.state == "success" and .module_id == "fixture-http" and (.script_detail | test("SHA-256 [0-9a-f]{64}$"))'
 mv -- "$work/good.sig" "$catalog_sig"

@@ -78,6 +78,7 @@ func clampDuration(value string, fallback, min, max time.Duration) time.Duration
 }
 
 type archiveBudget struct {
+	buffer    []byte
 	limits    archiveLimits
 	entries   int64
 	input     int64
@@ -202,7 +203,7 @@ func (w *budgetWriter) Write(p []byte) (int, error) {
 }
 
 func copyArchiveInput(ctx context.Context, dst io.Writer, src io.Reader, b *archiveBudget, entryRemaining int64) (int64, error) {
-	return copyBudgeted(ctx, dst, src, func(n int64) error {
+	return b.copyBudgeted(ctx, dst, src, func(n int64) error {
 		entryRemaining -= n
 		if entryRemaining < 0 {
 			return budgetError("entry size exceeds %d", b.limits.maxEntryBytes)
@@ -213,7 +214,7 @@ func copyArchiveInput(ctx context.Context, dst io.Writer, src io.Reader, b *arch
 
 func copyArchiveOutput(ctx context.Context, dst io.Writer, src io.Reader, b *archiveBudget, entrySize int64) (int64, error) {
 	var copied int64
-	return copyBudgeted(ctx, dst, src, func(n int64) error {
+	return b.copyBudgeted(ctx, dst, src, func(n int64) error {
 		copied += n
 		if copied > entrySize || copied > b.limits.maxEntryBytes {
 			return budgetError("entry extracted size exceeds limit")
@@ -222,8 +223,12 @@ func copyArchiveOutput(ctx context.Context, dst io.Writer, src io.Reader, b *arc
 	})
 }
 
-func copyBudgeted(ctx context.Context, dst io.Writer, src io.Reader, account func(int64) error) (int64, error) {
-	buf := make([]byte, 32*1024)
+func (b *archiveBudget) copyBudgeted(ctx context.Context, dst io.Writer, src io.Reader, account func(int64) error) (int64, error) {
+	// 同一预算下的条目顺序处理，按需分配一次缓冲区，不跨请求复用文件内容。
+	if b.buffer == nil {
+		b.buffer = make([]byte, 32*1024)
+	}
+	buf := b.buffer
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {

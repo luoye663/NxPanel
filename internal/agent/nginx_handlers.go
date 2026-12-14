@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/app"
 	"github.com/luoye663/nxpanel/internal/nginx"
 )
@@ -30,9 +31,7 @@ import (
 // ============================================================
 
 // NginxDetectRequest 检测请求
-type NginxDetectRequest struct {
-	NginxBin string `json:"nginx_bin"` // 为空时由 agent 自动查找
-}
+type NginxDetectRequest = agentproto.NginxDetectRequest
 
 // handleNginxDetect 检测 Nginx 安装情况
 //
@@ -142,9 +141,7 @@ func (s *Server) handleNginxDump(w http.ResponseWriter, r *http.Request) {
 // ============================================================
 
 // NginxReloadRequest reload 请求
-type NginxReloadRequest struct {
-	TestBeforeReload bool `json:"test_before_reload"` // 是否在 reload 前先执行 nginx -t
-}
+type NginxReloadRequest = agentproto.NginxReloadRequest
 
 // handleNginxReload 执行 nginx -s reload
 func (s *Server) handleNginxReload(w http.ResponseWriter, r *http.Request) {
@@ -214,16 +211,10 @@ func (s *Server) handleNginxReload(w http.ResponseWriter, r *http.Request) {
 // ============================================================
 
 // EnsureIncludeRequest 安装 include 入口的请求
-type EnsureIncludeRequest struct {
-	ConfirmModifyMainConf bool `json:"confirm_modify_main_conf"` // 修改主配置需要确认
-}
+type EnsureIncludeRequest = agentproto.EnsureIncludeRequest
 
 // EnsureIncludeResponse 安装结果
-type EnsureIncludeResponse struct {
-	Installed bool   `json:"installed"`  // 是否已安装
-	Changed   bool   `json:"changed"`    // 是否有变更（false 表示已经存在）
-	EntryFile string `json:"entry_file"` // 入口文件路径
-}
+type EnsureIncludeResponse = agentproto.EnsureIncludeResponse
 
 // handleNginxEnsureInclude 安装面板 include 入口
 //
@@ -377,14 +368,9 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 	writeAgentOK(w, map[string]any{"ok": true})
 }
 
-type configWriteBackField struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
+type configWriteBackField = agentproto.ConfigWriteBackField
 
-type configWriteBackRequest struct {
-	Fields []configWriteBackField `json:"fields"`
-}
+type configWriteBackRequest = agentproto.ConfigWriteBackRequest
 
 var configWriteBackAllowlist = map[string]bool{
 	"api.login_path":                           true,

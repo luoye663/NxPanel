@@ -188,7 +188,7 @@ func (s *Server) initAgentBackedServices(r repos) error {
 	}
 
 	s.siteSvc = sites.NewService(
-		s.db, r.site, r.proxy, r.ssl, r.rewrite,
+		s.db, r.site, r.ssl, r.rewrite,
 		s.opRepo, s.agentClient, s.cfg,
 	)
 	s.proxySvc = proxy.NewService(r.site, r.proxy, r.upstream, r.authAccount, s.opRepo, s.backupRepo, s.agentClient, s.cfg)
@@ -197,7 +197,7 @@ func (s *Server) initAgentBackedServices(r repos) error {
 	s.maintenanceSvc = maintenance.NewService(repo.NewMaintenanceRepo(s.db), r.site, s.opRepo, s.agentClient, s.cfg.Nginx.PanelDir)
 	s.rewriteSvc = rewrite.NewService(r.site, r.rewrite, s.opRepo, s.agentClient, r.rewriteTemplate)
 	s.accessLimitSvc = accesslimit.NewService(r.site, r.authAccount, r.authRule, r.denyRule, r.ipWhitelistRule, r.proxy, s.opRepo, s.agentClient, s.agentClient, s.cfg.Nginx.PanelDir)
-	geoSvc, err := geoaccess.NewService(r.geoAccess, r.site, r.ipWhitelistRule, s.opRepo, s.agentClient, s.cfg.DataDir, s.cfg.Nginx.PanelDir)
+	geoSvc, err := geoaccess.NewService(r.geoAccess, r.site, s.opRepo, s.agentClient, s.cfg.DataDir, s.cfg.Nginx.PanelDir)
 	if err != nil {
 		return fmt.Errorf("初始化地域访问服务失败: %w", err)
 	}
@@ -256,7 +256,7 @@ func (s *Server) initAgentBackedServices(r repos) error {
 	s.acmeSvc = acme.NewService(
 		s.rootCtx, s.cfg.API.AsyncJobs.ACMEMaxConcurrent,
 		r.site, r.ssl, r.certificate, r.acme, s.opRepo,
-		&acmeAgentAdapter{client: s.agentClient},
+		&acmeAgentAdapter{sslAgentAdapter: sslAgent},
 		s.sslSvc,
 		s.sseHub, s.cfg,
 	)
@@ -290,7 +290,7 @@ func (s *Server) startRuntimeServices() {
 	if update.Home() != "" {
 		progress = upgrade.NewProgressJournal(s.cfg.DataDir)
 	}
-	s.upgradeSvc = upgrade.NewServiceWithProgress(s.cfg.Upgrade, progress)
+	s.upgradeSvc = upgrade.NewServiceWithProgress(s.cfg.Upgrade, progress, s.sseHub)
 	if channel, err := s.settingsRepo.Get(upgradeChannelKey); err == nil && channel == "preview" {
 		s.upgradeSvc.SetChannel(channel)
 	}

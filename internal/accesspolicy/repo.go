@@ -15,8 +15,18 @@ type Repo struct{ db *sql.DB }
 func NewRepo(db *sql.DB) *Repo { return &Repo{db: db} }
 
 type StoredPolicy struct {
-	SiteID string
-	Policy Policy
+	SiteID         string
+	Policy         Policy
+	appliedJSON    string
+	appliedVersion int64
+}
+
+// 期望状态和生效状态必须来自同一查询。按需解码，单站点的损坏快照不阻塞其他站点刷新。
+func (item *StoredPolicy) applied() (*Policy, error) {
+	if item.appliedVersion == 0 {
+		return nil, nil
+	}
+	return decodePolicy(item.appliedJSON, "unified", item.appliedVersion, "applied", "")
 }
 
 type policyScanner interface{ Scan(...any) error }
@@ -30,6 +40,10 @@ func scanPolicy(row policyScanner) (*Policy, error) {
 		}
 		return nil, err
 	}
+	return decodePolicy(raw, mode, version, status, lastError)
+}
+
+func decodePolicy(raw, mode string, version int64, status, lastError string) (*Policy, error) {
 	var policy Policy
 	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
 		return nil, fmt.Errorf("读取访问策略失败: %w", err)
@@ -117,7 +131,7 @@ func (r *Repo) Mode(siteID string) (string, error) {
 }
 
 func (r *Repo) List() ([]StoredPolicy, error) {
-	rows, err := r.db.Query(`SELECT site_id, desired_json, mode, version, apply_status, last_error
+	rows, err := r.db.Query(`SELECT site_id, desired_json, mode, version, apply_status, last_error, applied_json, applied_version
 		FROM site_access_policies ORDER BY site_id`)
 	if err != nil {
 		return nil, err
@@ -128,7 +142,7 @@ func (r *Repo) List() ([]StoredPolicy, error) {
 		var item StoredPolicy
 		var raw, mode, status, lastError string
 		var version int64
-		if err := rows.Scan(&item.SiteID, &raw, &mode, &version, &status, &lastError); err != nil {
+		if err := rows.Scan(&item.SiteID, &raw, &mode, &version, &status, &lastError, &item.appliedJSON, &item.appliedVersion); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &item.Policy); err != nil {

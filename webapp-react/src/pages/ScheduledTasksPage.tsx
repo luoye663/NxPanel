@@ -2,7 +2,7 @@ import { Button, Group, Loader, Stack, Tabs, Text } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { IconPlus, IconRefresh } from '@tabler/icons-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   createScheduledTask,
   deleteScheduledTask,
@@ -40,15 +40,14 @@ export function ScheduledTasksPage() {
   const [historyTask, setHistoryTask] = useState<ScheduledTaskItem | null>(null)
   const [togglingId, setTogglingId] = useState<string>()
   const definitionsQuery = useQuery({ queryKey: ['scheduled-task-definitions'], queryFn: getScheduledTaskDefinitions })
-  const tasksQuery = useQuery({ queryKey: taskQueryKey, queryFn: getScheduledTasks })
+  const tasksQuery = useQuery({
+    queryKey: taskQueryKey,
+    queryFn: getScheduledTasks,
+    refetchInterval: (query) => query.state.data?.items.some((task) => task.status === 'running') ? 1000 : false,
+    refetchIntervalInBackground: true,
+  })
   const definitions = definitionsQuery.data?.items ?? []
   const tasks = tasksQuery.data?.items ?? []
-
-  useEffect(() => {
-    if (!tasks.some((task) => task.status === 'running')) return
-    const timer = window.setInterval(() => { void tasksQuery.refetch() }, 1000)
-    return () => window.clearInterval(timer)
-  }, [tasks, tasksQuery])
 
   const saveMutation = useMutation({
     mutationFn: (payload: CreateScheduledTaskPayload | UpdateScheduledTaskPayload) => editingTask ? updateScheduledTask(editingTask.id, payload) : createScheduledTask(payload as CreateScheduledTaskPayload),

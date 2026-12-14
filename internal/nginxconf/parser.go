@@ -3,7 +3,10 @@ package nginxconf
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
+
+	"github.com/luoye663/nxpanel/internal/nginxsyntax"
 )
 
 type DirectiveContext string
@@ -189,226 +192,166 @@ var ParameterDefs = []ParameterDef{
 		Default: "off", Unit: ""},
 }
 
-func buildDirectivePattern() string {
-	keys := make([]string, len(ParameterDefs))
-	for i, d := range ParameterDefs {
-		keys[i] = regexp.QuoteMeta(d.Key)
+// 位置均为原始配置的字节区间；仅索引 main、events、http 的直接子指令。
+type paramSpan struct {
+	start, end int
+	value      string
+}
+type parameterIndex struct {
+	active   map[string][]paramSpan
+	comments map[string]paramSpan
+	insert   map[DirectiveContext]int
+}
+
+var commentedParameter = regexp.MustCompile(`^#[ \t]*([a-z_]+)[ \t]+([^;]+);`)
+var contexts = func() map[string]DirectiveContext {
+	m := make(map[string]DirectiveContext, len(ParameterDefs))
+	for _, def := range ParameterDefs {
+		m[def.Key] = def.Context
 	}
-	return strings.Join(keys, "|")
+	return m
+}()
+
+func indexParameters(content string) (parameterIndex, error) {
+	idx := parameterIndex{make(map[string][]paramSpan), make(map[string]paramSpan), make(map[DirectiveContext]int)}
+	var block DirectiveContext
+	err := nginxsyntax.Walk(content, func(words []nginxsyntax.Token, end nginxsyntax.Token, depth int) {
+		if depth == 0 && len(words) > 0 {
+			if _, ok := idx.insert[ContextMain]; !ok {
+				idx.insert[ContextMain] = words[0].Start
+			}
+			if end.Kind == '{' {
+				block = ""
+				name := DirectiveContext(words[0].Value)
+				if _, exists := idx.insert[name]; len(words) == 1 && !exists && (name == ContextHTTP || name == ContextEvents) {
+					block = name
+					idx.insert[name] = end.End
+				}
+				return
+			}
+		}
+		ctx := ContextMain
+		if depth == 1 {
+			ctx = block
+		}
+		if depth > 1 || ctx == "" {
+			return
+		}
+		if end.Kind == '#' {
+			m := commentedParameter.FindStringSubmatch(end.Value)
+			if m == nil || contexts[m[1]] != ctx {
+				return
+			}
+			// 仅独立注释可恢复，行尾注释不能被激活成另一条指令。
+			line := strings.LastIndexByte(content[:end.Start], '\n') + 1
+			if strings.TrimSpace(content[line:end.Start]) != "" {
+				return
+			}
+			if _, exists := idx.comments[m[1]]; !exists {
+				idx.comments[m[1]] = paramSpan{end.Start, end.Start + len(m[0]), strings.TrimSpace(m[2])}
+			}
+			return
+		}
+		if end.Kind == ';' && len(words) > 1 && contexts[words[0].Value] == ctx {
+			key := words[0].Value
+			idx.active[key] = append(idx.active[key], paramSpan{words[0].Start, end.End, content[words[1].Start:words[len(words)-1].End]})
+		}
+	})
+	return idx, err
 }
 
 func ParseParameters(content string) map[string]string {
-	result := make(map[string]string)
+	idx, _ := indexParameters(content)
+	result := make(map[string]string, len(ParameterDefs))
 	for _, def := range ParameterDefs {
-		result[def.Key] = findDirectiveValue(content, def)
-	}
-	return result
-}
-
-func findDirectiveValue(content string, def ParameterDef) string {
-	block := extractContextBlock(content, def.Context)
-	re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(def.Key) + `\s+([^;]+)\s*;`)
-	matches := re.FindStringSubmatch(block)
-	if len(matches) >= 2 {
-		return strings.TrimSpace(matches[1])
-	}
-	commentedRe := regexp.MustCompile(`(?m)^\s*#\s*` + regexp.QuoteMeta(def.Key) + `\s+([^;]+)\s*;`)
-	matches = commentedRe.FindStringSubmatch(block)
-	if len(matches) >= 2 {
-		return strings.TrimSpace(matches[1])
-	}
-	return def.Default
-}
-
-func extractContextBlock(content string, ctx DirectiveContext) string {
-	switch ctx {
-	case ContextMain:
-		eventsIdx := findBlockStart(content, "events")
-		httpIdx := findBlockStart(content, "http")
-		minIdx := len(content)
-		if eventsIdx > 0 && eventsIdx < minIdx {
-			minIdx = eventsIdx
+		value := def.Default
+		if spans := idx.active[def.Key]; len(spans) > 0 {
+			value = spans[0].value
+		} else if comment, ok := idx.comments[def.Key]; ok {
+			value = comment.value
 		}
-		if httpIdx > 0 && httpIdx < minIdx {
-			minIdx = httpIdx
-		}
-		if minIdx < len(content) {
-			return content[:minIdx]
-		}
-		return content
-	case ContextEvents:
-		return extractBlock(content, "events")
-	case ContextHTTP:
-		return extractBlock(content, "http")
+		result[def.Key] = value
 	}
-	return content
-}
-
-func findBlockStart(content string, blockName string) int {
-	re := regexp.MustCompile(`(?m)^\s*` + blockName + `\s*\{`)
-	loc := re.FindStringIndex(content)
-	if loc == nil {
-		return -1
-	}
-	return loc[0]
-}
-
-func extractBlock(content string, blockName string) string {
-	re := regexp.MustCompile(`(?m)^\s*` + blockName + `\s*\{`)
-	loc := re.FindStringIndex(content)
-	if loc == nil {
-		return ""
-	}
-	start := loc[1]
-	depth := 1
-	i := start
-	for i < len(content) && depth > 0 {
-		switch content[i] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-		}
-		i++
-	}
-	if depth != 0 {
-		return content[start:]
-	}
-	return content[loc[0]:i]
-}
-
-func deleteDirective(content string, def ParameterDef) string {
-	re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(def.Key) + `\s+[^;]+\s*;\s*\n?`)
-	result := re.ReplaceAllString(content, "")
-	result = regexp.MustCompile(`(\n\s*\n\s*\n)`).ReplaceAllString(result, "\n\n")
 	return result
 }
 
 func ApplyParameters(content string, params map[string]string) (string, error) {
-	result := content
+	idx, err := indexParameters(content)
+	if err != nil {
+		return "", err
+	}
+	var edits []paramSpan
+	additions := map[DirectiveContext][]string{}
 	for _, def := range ParameterDefs {
-		val, ok := params[def.Key]
-		if !ok {
+		value := strings.TrimSpace(params[def.Key])
+		if value == "" {
 			continue
 		}
-		val = strings.TrimSpace(val)
-		if val == "" {
-			continue
-		}
-		if val == "__clear__" {
-			if !def.Clearable {
-				continue
-			}
-			result = deleteDirective(result, def)
-			continue
-		}
-		var err error
-		result, err = applyDirective(result, def, val)
-		if err != nil {
-			return "", fmt.Errorf("修改 %s 失败: %w", def.Key, err)
-		}
-	}
-	return result, nil
-}
-
-func applyDirective(content string, def ParameterDef, value string) (string, error) {
-	block := extractContextBlock(content, def.Context)
-	if block == "" && def.Context != ContextMain {
-		content = ensureBlockExists(content, def.Context)
-		block = extractContextBlock(content, def.Context)
-	}
-
-	activeRe := regexp.MustCompile(`(?m)^(\s*)` + regexp.QuoteMeta(def.Key) + `\s+[^;]+\s*;`)
-	commentedRe := regexp.MustCompile(`(?m)^(\s*)#\s*` + regexp.QuoteMeta(def.Key) + `\s+[^;]+\s*;`)
-
-	if activeRe.MatchString(block) {
-		newContent := activeRe.ReplaceAllStringFunc(content, func(match string) string {
-			return regexp.MustCompile(`^(\s*)`+regexp.QuoteMeta(def.Key)+`\s+[^;]+\s*;`).ReplaceAllString(match, "${1}"+def.Key+" "+value+";")
-		})
-		return newContent, nil
-	}
-
-	if commentedRe.MatchString(block) {
-		newContent := commentedRe.ReplaceAllStringFunc(content, func(match string) string {
-			return regexp.MustCompile(`^(\s*)#\s*`+regexp.QuoteMeta(def.Key)+`\s+[^;]+\s*;`).ReplaceAllString(match, "${1}"+def.Key+" "+value+";")
-		})
-		return newContent, nil
-	}
-
-	return insertDirective(content, def, value), nil
-}
-
-func ensureBlockExists(content string, ctx DirectiveContext) string {
-	blockName := string(ctx)
-	if findBlockStart(content, blockName) >= 0 {
-		return content
-	}
-	switch blockName {
-	case "events":
-		return "events {\n    worker_connections 1024;\n}\n\n" + content
-	case "http":
-		return content + "\nhttp {\n    include       mime.types;\n    default_type  application/octet-stream;\n}\n"
-	}
-	return content
-}
-
-func insertDirective(content string, def ParameterDef, value string) string {
-	if strings.ContainsAny(value, "\n\r") {
-		value = strings.ReplaceAll(value, "\n", " ")
-		value = strings.ReplaceAll(value, "\r", "")
-	}
-	line := "    " + def.Key + " " + value + ";"
-
-	switch def.Context {
-	case ContextMain:
-		eventsIdx := findBlockStart(content, "events")
-		lines := strings.Split(content, "\n")
-		insertAt := 0
-		inserted := false
-		for i, l := range lines {
-			trimmed := strings.TrimSpace(l)
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-				continue
-			}
-			insertAt = i
-			if eventsIdx > 0 {
-				lineStart := 0
-				for j := 0; j < i; j++ {
-					lineStart += len(lines[j]) + 1
-				}
-				if lineStart >= eventsIdx {
-					insertAt = i
-					break
+		active := idx.active[def.Key]
+		if value == "__clear__" {
+			if def.Clearable {
+				for _, span := range active {
+					edits = append(edits, paramSpan{span.start, span.end, ""})
 				}
 			}
-			break
+			continue
 		}
-		if !inserted {
-			result := make([]string, 0, len(lines)+1)
-			if insertAt > 0 {
-				result = append(result, lines[:insertAt]...)
+		value = strings.ReplaceAll(strings.ReplaceAll(value, "\n", " "), "\r", "")
+		if strings.ContainsAny(value, ";{}#\x00\\\"'") {
+			return "", fmt.Errorf("参数 %s 包含非法分隔符", def.Key)
+		}
+		line := def.Key + " " + value + ";"
+		if len(active) > 0 {
+			for _, span := range active {
+				edits = append(edits, paramSpan{span.start, span.end, line})
 			}
-			result = append(result, line)
-			result = append(result, lines[insertAt:]...)
-			return strings.Join(result, "\n")
+		} else if comment, ok := idx.comments[def.Key]; ok {
+			// 仅替换示例本身，示例后的说明仍须为注释。
+			if rest, _, _ := strings.Cut(content[comment.end:], "\n"); strings.TrimSpace(rest) != "" {
+				line += " #"
+			}
+			edits = append(edits, paramSpan{comment.start, comment.end, line})
+		} else {
+			additions[def.Context] = append(additions[def.Context], line)
 		}
-
-	case ContextEvents:
-		block := extractBlock(content, "events")
-		if block == "" {
-			return content
-		}
-		newBlock := strings.Replace(block, "{", "{\n"+line, 1)
-		return strings.Replace(content, block, newBlock, 1)
-
-	case ContextHTTP:
-		block := extractBlock(content, "http")
-		if block == "" {
-			return content
-		}
-		newBlock := strings.Replace(block, "{", "{\n"+line, 1)
-		return strings.Replace(content, block, newBlock, 1)
 	}
-
-	return content
+	for _, ctx := range []DirectiveContext{ContextMain, ContextEvents, ContextHTTP} {
+		if len(additions[ctx]) == 0 {
+			continue
+		}
+		pos, exists := idx.insert[ctx]
+		lines := strings.Join(additions[ctx], "\n    ")
+		switch {
+		case ctx == ContextMain:
+			lines += "\n"
+		case exists:
+			lines = "\n    " + lines + "\n"
+		case ctx == ContextEvents:
+			if strings.TrimSpace(params["worker_connections"]) == "" || strings.TrimSpace(params["worker_connections"]) == "__clear__" {
+				lines += "\n    worker_connections 1024;"
+			}
+			lines = "events {\n    " + lines + "\n}\n\n"
+		case ctx == ContextHTTP:
+			pos = len(content)
+			lines = "\nhttp {\n    " + lines + "\n    include       mime.types;\n    default_type  application/octet-stream;\n}\n"
+		}
+		edits = append(edits, paramSpan{pos, pos, lines})
+	}
+	// 同一位置先插入后替换，所有偏移均指向修改前的原文。
+	sort.SliceStable(edits, func(i, j int) bool {
+		if edits[i].start == edits[j].start {
+			return edits[i].end < edits[j].end
+		}
+		return edits[i].start < edits[j].start
+	})
+	var out strings.Builder
+	out.Grow(len(content))
+	pos := 0
+	for _, edit := range edits {
+		out.WriteString(content[pos:edit.start])
+		out.WriteString(edit.value)
+		pos = edit.end
+	}
+	out.WriteString(content[pos:])
+	return out.String(), nil
 }

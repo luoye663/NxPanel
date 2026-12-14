@@ -42,22 +42,31 @@ func (fd restartPIDFD) exited() (bool, error) {
 
 func (fd restartPIDFD) close() { _ = unix.Close(int(fd)) }
 
-func (runtime nginxRuntime) restartManual(ctx context.Context, selection runtimeSelection) (CmdResult, error) {
+func (runtime nginxRuntime) prepareManualRestart(ctx context.Context, selection runtimeSelection) (restartProcess, string, error) {
 	pid := selection.master.pid
 	if strings.Contains(selection.options.global, "daemon off;") {
-		return CmdResult{}, runtimeConflict("无法直接重启前台运行的 Nginx 实例")
+		return nil, "", runtimeConflict("无法直接重启前台运行的 Nginx 实例")
 	}
 	if err := runtime.checkManualMaster(*selection.master); err != nil {
-		return CmdResult{}, err
+		return nil, "", err
 	}
 	pidPath, err := runtime.checkPIDFiles(selection, selection.options, pid, true)
 	if err != nil {
-		return CmdResult{}, err
+		return nil, "", err
 	}
 	process, err := runtime.openProcess(pid)
 	if err != nil {
-		return CmdResult{}, runtimeConflict("无法锁定手动启动的 Nginx 主进程身份（需要内核支持 pidfd）")
+		return nil, "", runtimeConflict("无法锁定手动启动的 Nginx 主进程身份（需要内核支持 pidfd）")
 	}
+	return process, pidPath, nil
+}
+
+func (runtime nginxRuntime) restartManual(ctx context.Context, selection runtimeSelection, guard *restartGuard) (CmdResult, error) {
+	process, pidPath, err := runtime.prepareManualRestart(ctx, selection)
+	if err != nil {
+		return CmdResult{}, err
+	}
+	pid := selection.master.pid
 	defer process.close()
 	result, err := runtime.testRestart(ctx, selection.options)
 	if err != nil {
@@ -79,6 +88,9 @@ func (runtime nginxRuntime) restartManual(ctx context.Context, selection runtime
 	if err := process.quit(); err != nil {
 		return CmdResult{}, runtimeConflict("无法向已核验的主进程发送退出信号，请刷新状态")
 	}
+	if guard != nil {
+		guard.issued = true
+	}
 	if err := waitManualExit(ctx, process); err != nil {
 		return CmdResult{}, fmt.Errorf("已请求停止旧主进程，但未确认退出，未启动新实例: %w", err)
 	}
@@ -88,6 +100,9 @@ func (runtime nginxRuntime) restartManual(ctx context.Context, selection runtime
 	}
 	if path, err := runtime.checkPIDFiles(current, selection.options, 0, true); err != nil || path != pidPath {
 		return CmdResult{}, runtimeConflict("旧主进程已退出，但 PID 文件未释放或配置已变化，未启动新实例")
+	}
+	if guard != nil {
+		guard.manualPIDPath = pidPath
 	}
 	result, err = runtime.run(ctx, runtime.bin, selection.options.args()...)
 	if err != nil {

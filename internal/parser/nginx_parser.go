@@ -22,6 +22,8 @@ package parser
 import (
 	"regexp"
 	"strings"
+
+	"github.com/luoye663/nxpanel/internal/nginxsyntax"
 )
 
 var configLineRe = regexp.MustCompile(`^#\s*configuration file\s+(.+):\s*$`)
@@ -37,177 +39,74 @@ type ParsedServer struct {
 }
 
 func ParseNginxDump(output string) []*ParsedServer {
-	var servers []*ParsedServer
-
-	lines := strings.Split(output, "\n")
-	currentFile := ""
-	i := 0
-
-	for i < len(lines) {
-		line := lines[i]
-
-		if matches := configLineRe.FindStringSubmatch(line); len(matches) == 2 {
-			currentFile = strings.TrimSpace(matches[1])
-			i++
-			continue
-		}
-
-		trimmed := strings.TrimSpace(line)
-		if isServerKeyword(trimmed) {
-			block, endIdx := extractServerBlock(lines, i)
-			if block != "" {
-				servers = append(servers, parseServerBlock(block, currentFile))
-			}
-			i = endIdx + 1
-			continue
-		}
-
-		i++
+	// nginx -T 的诊断行不是配置指令。只跳过开头的诊断，保留后续源文件标头。
+	for strings.HasPrefix(output, "nginx: ") || strings.HasPrefix(output, "openresty: ") {
+		_, output, _ = strings.Cut(output, "\n")
 	}
-
+	var servers []*ParsedServer
+	var current *ParsedServer
+	var source string
+	var start, level int
+	err := nginxsyntax.Walk(output, func(words []nginxsyntax.Token, end nginxsyntax.Token, depth int) {
+		if current == nil {
+			if end.Kind == '#' && depth == 0 && (end.Start == 0 || output[end.Start-1] == '\n') {
+				if match := configLineRe.FindStringSubmatch(end.Value); match != nil {
+					source = strings.TrimSpace(match[1])
+				}
+			}
+			if end.Kind == '{' && len(words) == 1 && words[0].Value == "server" {
+				current = &ParsedServer{SourceFile: source}
+				level = depth
+				start = words[0].Start
+				// 保持历史单行缩进与末尾注释的哈希，同行并列的 server 则各自取独立区间。
+				for start > 0 && (output[start-1] == ' ' || output[start-1] == '\t') {
+					start--
+				}
+			}
+			return
+		}
+		if end.Kind == '}' && depth == level {
+			stop := end.End
+			for stop < len(output) && (output[stop] == ' ' || output[stop] == '\t' || output[stop] == '\r') {
+				stop++
+			}
+			if stop < len(output) && output[stop] == '#' {
+				for stop < len(output) && output[stop] != '\n' {
+					stop++
+				}
+			}
+			current.RawBlock = output[start:stop]
+			servers = append(servers, current)
+			current = nil
+			return
+		}
+		if end.Kind != ';' || depth != level+1 || len(words) < 2 {
+			return
+		}
+		switch words[0].Value {
+		case "listen":
+			current.Listen = append(current.Listen, words[1].Value)
+		case "server_name":
+			for _, word := range words[1:] {
+				current.ServerNames = append(current.ServerNames, word.Value)
+			}
+		case "root":
+			current.RootPath = words[1].Value
+		case "access_log":
+			current.AccessLogPath = words[1].Value
+		case "error_log":
+			current.ErrorLogPath = words[1].Value
+		}
+	})
+	if err != nil {
+		return nil
+	}
 	return servers
 }
 
-func isServerKeyword(trimmed string) bool {
-	if !strings.HasPrefix(trimmed, "server") {
-		return false
-	}
-	rest := trimmed[len("server"):]
-	if len(rest) == 0 {
-		return true
-	}
-	return rest[0] == ' ' || rest[0] == '\t' || rest[0] == '{'
-}
-
-func extractServerBlock(lines []string, startIndex int) (string, int) {
-	braceCount := 0
-	started := false
-	var blockLines []string
-
-	for i := startIndex; i < len(lines); i++ {
-		line := lines[i]
-		blockLines = append(blockLines, line)
-
-		for _, ch := range line {
-			if ch == '{' {
-				braceCount++
-				started = true
-			} else if ch == '}' {
-				braceCount--
-			}
-		}
-
-		if started && braceCount == 0 {
-			return strings.Join(blockLines, "\n"), i
-		}
-	}
-
-	return "", startIndex
-}
-
-func parseServerBlock(block, sourceFile string) *ParsedServer {
-	s := &ParsedServer{
-		SourceFile: sourceFile,
-		RawBlock:   block,
-	}
-
-	lines := strings.Split(block, "\n")
-	depth := 0
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			for _, ch := range trimmed {
-				switch ch {
-				case '{':
-					depth++
-				case '}':
-					if depth > 0 {
-						depth--
-					}
-				}
-			}
-			continue
-		}
-
-		directive, args := parseDirective(trimmed)
-		if directive == "" {
-			for _, ch := range trimmed {
-				switch ch {
-				case '{':
-					depth++
-				case '}':
-					if depth > 0 {
-						depth--
-					}
-				}
-			}
-			continue
-		}
-
-		switch directive {
-		case "listen":
-			if len(args) > 0 {
-				s.Listen = append(s.Listen, args[0])
-			}
-		case "server_name":
-			s.ServerNames = append(s.ServerNames, args...)
-		case "root":
-			if len(args) > 0 {
-				s.RootPath = args[0]
-			}
-		case "access_log":
-			if depth == 1 && len(args) > 0 {
-				s.AccessLogPath = args[0]
-			}
-		case "error_log":
-			if depth == 1 && len(args) > 0 {
-				s.ErrorLogPath = args[0]
-			}
-		}
-
-		for _, ch := range trimmed {
-			switch ch {
-			case '{':
-				depth++
-			case '}':
-				if depth > 0 {
-					depth--
-				}
-			}
-		}
-	}
-
-	return s
-}
-
-// ExtractServerLogPaths parses raw nginx config file content and returns
-// the server-level access_log and error_log paths from the first server block.
-// Returns empty strings if not found.
-func ExtractServerLogPaths(content string) (accessLog, errorLog string) {
-	lines := strings.Split(content, "\n")
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if isServerKeyword(trimmed) {
-			block, endIdx := extractServerBlock(lines, i)
-			if block != "" {
-				s := parseServerBlock(block, "")
-				return s.AccessLogPath, s.ErrorLogPath
-			}
-			i = endIdx
-		}
+func ExtractServerLogPaths(content string) (string, string) {
+	if servers := ParseNginxDump(content); len(servers) > 0 {
+		return servers[0].AccessLogPath, servers[0].ErrorLogPath
 	}
 	return "", ""
-}
-
-func parseDirective(line string) (string, []string) {
-	line = strings.TrimSuffix(line, ";")
-	line = strings.TrimSpace(line)
-
-	parts := strings.Fields(line)
-	if len(parts) == 0 {
-		return "", nil
-	}
-
-	return parts[0], parts[1:]
 }

@@ -18,11 +18,14 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/luoye663/nxpanel/internal/app"
+	"github.com/luoye663/nxpanel/internal/sse"
 	"github.com/luoye663/nxpanel/internal/trust"
 	"github.com/luoye663/nxpanel/internal/update"
 )
 
 const listLimit = 4 << 20
+
+var errResponseTooLarge = errors.New("update response exceeds size limit")
 
 type githubAsset struct {
 	Name string `json:"name"`
@@ -36,11 +39,49 @@ type candidate struct {
 	url       string
 }
 
+// 准备阶段还在获取授权，只有通过预检才开始记录持久化的下载日志。
+const preparing ProgressStage = "preparing"
+
 type Download struct {
-	Version  string `json:"version"`
-	Received int64  `json:"received"`
-	Total    int64  `json:"total"`
-	Error    string `json:"error,omitempty"`
+	AttemptID string        `json:"attempt_id"`
+	Stage     ProgressStage `json:"stage"`
+	Version   string        `json:"version"`
+	Received  int64         `json:"received"`
+	Total     int64         `json:"total"`
+	Error     string        `json:"error,omitempty"`
+}
+
+type downloadAttempt struct {
+	Download
+	progress *Progress
+	stream   *sse.Stream
+	lastSent time.Time
+}
+
+func (s *Service) DownloadStream(id string) *sse.Stream {
+	return s.hub.GetStream("upgrade:" + id)
+}
+
+// 调用方持有 Service.mu。只在内存中发布快照，连接写入由各自的 SSE handler 完成。
+func (d *downloadAttempt) publish(stage ProgressStage) {
+	d.Stage = stage
+	data, _ := json.Marshal(struct {
+		Download
+		Progress *Progress `json:"progress,omitempty"`
+	}{d.Download, d.progress})
+	switch stage {
+	case AwaitingRestart, DownloadFailed, Interrupted:
+		d.stream.PublishDone(string(data))
+	default:
+		d.stream.PublishData(string(data))
+	}
+}
+
+func (s *Service) setDownloadStage(stage ProgressStage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.download.progress = s.progress.Status(update.State{})
+	s.download.publish(stage)
 }
 
 func (s *Service) fetchCandidate(ctx context.Context, channel string) (*githubRelease, error) {
@@ -149,7 +190,7 @@ func fetchBytes(ctx context.Context, client *http.Client, source string, max int
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, max+1))
 	if err == nil && int64(len(data)) > max {
-		err = errors.New("update response exceeds size limit")
+		err = errResponseTooLarge
 	}
 	return data, err
 }
@@ -165,7 +206,10 @@ func fetch(ctx context.Context, client *http.Client, source string, max int64) (
 	}
 	if response.StatusCode != http.StatusOK || response.ContentLength > max {
 		response.Body.Close()
-		return nil, fmt.Errorf("更新源返回 HTTP %d 或响应超出大小限制", response.StatusCode)
+		if response.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("更新源返回 HTTP %d", response.StatusCode)
+		}
+		return nil, errResponseTooLarge
 	}
 	return response, nil
 }
@@ -415,7 +459,12 @@ func (s *Service) Prepare(version string, updater *update.Client) error {
 		return errors.New("已有下载任务")
 	}
 	job := *s.candidate
-	s.download = &Download{Version: version, Total: job.asset.Size}
+	id := app.NewID("download")
+	s.download = &downloadAttempt{
+		Download: Download{AttemptID: id, Version: version, Total: job.asset.Size},
+		stream:   s.hub.CreateSnapshotStream("upgrade:" + id),
+	}
+	s.download.publish(preparing)
 	s.wg.Add(1)
 	go s.prepare(job, updater)
 	return nil
@@ -428,11 +477,38 @@ func (s *Service) prepare(job candidate, updater *update.Client) {
 	err := s.downloadPackage(ctx, job, updater)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.download.Stage != preparing {
+		s.download.progress = s.progress.Status(update.State{})
+	}
 	if err != nil {
 		slog.Warn("准备面板更新失败", "version", job.version, "error", err)
-		s.download.Error = "下载或校验未完成，请重试；如持续失败，请查看面板服务日志。"
+		stage := DownloadFailed
+		// 只推送可公开的错误类别和授权检查提示，底层网络地址与文件路径留在服务日志。
+		var block *installBlockError
+		var fileErr *os.PathError
+		switch {
+		case s.root.Err() != nil:
+			stage = Interrupted
+			s.download.Error = "下载或校验已中断，请重试。"
+		case errors.As(err, &block):
+			s.download.Error = block.reason
+		case errors.Is(err, context.DeadlineExceeded):
+			s.download.Error = "更新请求超时，请检查网络连接后重试。"
+		case errors.As(err, &fileErr):
+			s.download.Error = "无法读写临时更新包，请检查可用空间和目录权限。"
+		case s.download.Stage == preparing:
+			s.download.Error = "更新准备失败，请重新检查更新与授权。"
+		case s.download.Stage == Validating:
+			s.download.Error = "更新包校验或暂存失败，请查看更新服务日志。"
+		case errors.Is(err, errResponseTooLarge), errors.Is(err, update.ErrPackageIntegrity):
+			s.download.Error = "更新包大小或摘要与签名清单不符，已停止更新。请重新下载。"
+		default:
+			s.download.Error = "更新包下载未完成，请检查网络和更新源后重试。"
+		}
+		s.download.publish(stage)
 		return
 	}
+	s.download.publish(AwaitingRestart)
 	s.download = nil
 }
 
@@ -452,6 +528,7 @@ func (s *Service) downloadPackage(ctx context.Context, job candidate, updater *u
 		return err
 	}
 	s.progress.Begin(job.version, state.ID)
+	s.setDownloadStage(Downloading)
 	defer func() {
 		if resultErr != nil {
 			stage := DownloadFailed
@@ -484,6 +561,7 @@ func (s *Service) downloadPackage(ctx context.Context, job candidate, updater *u
 		return err
 	}
 	s.progress.DownloadStage(job.version, Validating)
+	s.setDownloadStage(Validating)
 	staged, err := updater.Stage(ctx, job.manifest, job.signature, file)
 	if err == nil {
 		s.progress.Status(staged)
@@ -499,7 +577,13 @@ type progressReader struct {
 func (reader *progressReader) Read(buffer []byte) (int, error) {
 	count, err := reader.source.Read(buffer)
 	reader.service.mu.Lock()
-	reader.service.download.Received += int64(count)
+	d := reader.service.download
+	d.Received += int64(count)
+	// 每次读取都累计字节，限制的是推送频率，阶段切换不受节流影响。
+	if count > 0 && time.Since(d.lastSent) >= 250*time.Millisecond {
+		d.lastSent = time.Now()
+		d.publish(Downloading)
+	}
 	reader.service.mu.Unlock()
 	return count, err
 }

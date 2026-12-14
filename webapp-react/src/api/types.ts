@@ -765,6 +765,15 @@ export interface UpgradeTrustInfo {
   verified_platform?: string
 }
 
+export interface UpgradeDownload {
+  attempt_id?: string
+  stage?: 'preparing' | 'downloading' | 'validating' | 'prepared' | 'download_failed' | 'interrupted'
+  version: string
+  received: number
+  total: number
+  error?: string
+}
+
 export interface UpgradeStatus {
   has_upgrade: boolean
   current_version: string
@@ -783,7 +792,7 @@ export interface UpgradeStatus {
   managed: boolean
   docker: boolean
   task?: { id: string; version: string; phase: string; error?: string }
-  download?: { version: string; received: number; total: number; error?: string }
+  download?: UpgradeDownload
   progress?: {
     version: string
     task_id?: string

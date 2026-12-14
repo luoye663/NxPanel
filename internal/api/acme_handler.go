@@ -53,12 +53,7 @@ func (s *Server) handleACMEOrderList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	orders, err := s.acmeSvc.ListOrders(siteID)
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-
-	WriteOK(w, r, orders)
+	writeResult(w, r, orders, err)
 }
 
 func (s *Server) handleACMEOrderRenew(w http.ResponseWriter, r *http.Request) {
@@ -175,11 +170,7 @@ func (s *Server) handleACMEOrderForceObtain(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleACMEEmailList(w http.ResponseWriter, r *http.Request) {
 	emails, err := s.acmeSvc.ListEmails()
-	if err != nil {
-		writeAppError(w, r, err)
-		return
-	}
-	WriteOK(w, r, emails)
+	writeResult(w, r, emails, err)
 }
 
 func (s *Server) handleACMEEmailSave(w http.ResponseWriter, r *http.Request) {
