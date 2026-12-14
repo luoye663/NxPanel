@@ -30,28 +30,9 @@ func (s *Service) PrepareProxyChange(ctx context.Context, site *repo.Site, proxi
 	if p.ApplyStatus != "applied" && p.PendingSource != "proxy" {
 		return fail(app.ErrConflictMsg("访问策略有未完成的应用，请先在访问限制中同步，再修改反代"))
 	}
-	byID := map[string]*repo.SiteProxy{}
-	for _, proxy := range proxies {
-		byID[proxy.ID] = proxy
+	if err := bindProxies(p, proxies, true); err != nil {
+		return fail(err)
 	}
-	rules := make([]Rule, 0, len(p.Rules))
-	for _, rule := range p.Rules {
-		if rule.SourceType == "proxy" {
-			proxy := byID[rule.SourceID]
-			if proxy == nil {
-				continue
-			}
-			// Linked proxy rules retain their user-defined place and action.
-			// Only the path supplied by the associated proxy follows routing edits.
-			if len(rule.Conditions) == 0 || rule.Conditions[0].Kind != "path" || rule.Match != "all" {
-				return fail(app.ErrValidationFailedMsg("关联反代规则需要全部满足及首个路径条件，请在访问限制中重新关联", nil))
-			}
-			rule.Conditions[0] = Condition{Kind: "path", Operator: "prefix", Values: []string{proxy.LocationPath}}
-			rule.SourceDisabled = !proxy.Enabled
-		}
-		rules = append(rules, rule)
-	}
-	p.Rules = rules
 	p.PendingSource = "proxy"
 	inputs, err := s.renderContext(site, *p)
 	if err != nil {
@@ -123,36 +104,57 @@ func decodeFile(change agentclient.FileChangeRequest) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(change.ContentBase64)
 }
 
-// resolveSources overwrites client-controlled source applicability with current
-// proxy state while retaining the user's independent rule Enabled preference.
+// 客户端不能指定关联来源的启用状态。无反代引用时免去整站反代查询。
 func (s *Service) resolveSources(siteID string, p *Policy) error {
-	proxies, err := repo.NewProxyRepo(s.store.db).ListBySiteID(siteID)
-	if err != nil {
-		return err
+	for i := range p.Rules {
+		if p.Rules[i].SourceType == "proxy" {
+			proxies, err := repo.NewProxyRepo(s.store.db).ListBySiteID(siteID)
+			if err != nil {
+				return err
+			}
+			return bindProxies(p, proxies, false)
+		}
+		p.Rules[i].SourceDisabled = false
 	}
-	byID := map[string]*repo.SiteProxy{}
+	return nil
+}
+
+// 反代写入时跟随路径变更并移除失效关联；编辑策略时拒绝过期草稿。
+// 两种入口都只同步来源状态，保留用户选择的启用开关和规则顺序。
+func bindProxies(p *Policy, proxies []*repo.SiteProxy, updatingProxy bool) error {
+	byID := make(map[string]*repo.SiteProxy, len(proxies))
 	for _, proxy := range proxies {
 		byID[proxy.ID] = proxy
 	}
-	for i := range p.Rules {
-		rule := &p.Rules[i]
-		rule.SourceDisabled = false
-		if rule.SourceType != "proxy" {
-			continue
+	rules := make([]Rule, 0, len(p.Rules))
+	for _, rule := range p.Rules {
+		if rule.SourceType == "proxy" {
+			proxy := byID[rule.SourceID]
+			if proxy == nil {
+				if updatingProxy {
+					continue
+				}
+				return app.ErrValidationFailedMsg("关联的反代已删除，请删除规则或解除关联", nil)
+			}
+			if rule.Match != "all" || len(rule.Conditions) == 0 || rule.Conditions[0].Kind != "path" {
+				if updatingProxy {
+					return app.ErrValidationFailedMsg("关联反代规则需要全部满足及首个路径条件，请在访问限制中重新关联", nil)
+				}
+				return app.ErrValidationFailedMsg("关联反代规则需要全部满足及首个路径条件", nil)
+			}
+			path := rule.Conditions[0]
+			if updatingProxy {
+				rule.Conditions[0] = Condition{Kind: "path", Operator: "prefix", Values: []string{proxy.LocationPath}}
+			} else if path.Operator != "prefix" || path.Negate || len(path.Values) != 1 || path.Values[0] != proxy.LocationPath {
+				return app.ErrValidationFailedMsg("关联反代路径已变化或不匹配，请刷新策略；修改路径条件前请解除反代关联", nil)
+			}
+			rule.SourceDisabled = !proxy.Enabled
+		} else if !updatingProxy {
+			rule.SourceDisabled = false
 		}
-		proxy := byID[rule.SourceID]
-		if proxy == nil {
-			return app.ErrValidationFailedMsg("关联的反代已删除，请删除规则或解除关联", nil)
-		}
-		if rule.Match != "all" || len(rule.Conditions) == 0 || rule.Conditions[0].Kind != "path" {
-			return app.ErrValidationFailedMsg("关联反代规则需要全部满足及首个路径条件", nil)
-		}
-		path := rule.Conditions[0]
-		if path.Operator != "prefix" || path.Negate || len(path.Values) != 1 || path.Values[0] != proxy.LocationPath {
-			return app.ErrValidationFailedMsg("关联反代路径已变化或不匹配，请刷新策略；修改路径条件前请解除反代关联", nil)
-		}
-		rule.SourceDisabled = !proxy.Enabled
+		rules = append(rules, rule)
 	}
+	p.Rules = rules
 	return nil
 }
 

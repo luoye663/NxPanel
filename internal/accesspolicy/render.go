@@ -14,7 +14,8 @@ import (
 // are deliberately non-volatile: the first server rewrite evaluates the decision
 // using the original normalized URI, and internal redirects retain that decision.
 func Compile(siteID, panelDir string, p Policy, ctx RenderContext) (*CompiledPolicy, error) {
-	if err := Validate(p); err != nil {
+	rules, err := prepareRules(p, ctx.ServerNames)
+	if err != nil {
 		return nil, err
 	}
 	if !filepath.IsAbs(panelDir) || strings.ContainsAny(panelDir, "\x00\r\n$") {
@@ -26,22 +27,21 @@ func Compile(siteID, panelDir string, p Policy, ctx RenderContext) (*CompiledPol
 	var global, server strings.Builder
 	fmt.Fprintf(&global, "# Ordered access policy for site %s\n", suffix)
 	fmt.Fprintf(&global, "geo %s_dollar { default \"$\"; }\n", base)
-	active := []Rule{}
-	for _, r := range p.Rules {
-		if r.Enabled && !r.SourceDisabled {
-			active = append(active, r)
+	active := make([]Rule, 0, len(rules)+1)
+	for _, r := range rules {
+		if !r.active() {
+			continue
 		}
-	}
-	for i, r := range active {
-		vars := []string{}
-		for j, c := range r.Conditions {
-			c = expandServerNames(c, ctx.ServerNames)
+		i := len(active)
+		active = append(active, r.Rule)
+		vars := make([]string, 0, len(r.tests))
+		for j, c := range r.tests {
 			if len(c.Values) == 0 {
 				return nil, fmt.Errorf("Referer server_names 未解析为有效域名")
 			}
 			variable := fmt.Sprintf("%s_r%d_c%d", base, i, j)
 			vars = append(vars, variable)
-			if err := renderCondition(&global, variable, base, c); err != nil {
+			if err := renderCondition(&global, variable, c); err != nil {
 				return nil, err
 			}
 			if global.Len() > MaxRenderedBytes {
@@ -79,7 +79,7 @@ func Compile(siteID, panelDir string, p Policy, ctx RenderContext) (*CompiledPol
 	// Force evaluation before any site/content rewrite. The underlying decision map
 	// is cached even when this server-level set executes again on an internal redirect.
 	fmt.Fprintf(&server, "set %s_frozen %s_decision;\n", base, base)
-	all := append(append([]Rule{}, active...), Rule{ID: "default", Action: p.DefaultAction})
+	all := append(active, Rule{ID: "default", Action: p.DefaultAction})
 	authPaths := map[string]string{}
 	targets := map[string]string{}
 	hasAuth := false
@@ -171,7 +171,7 @@ func Compile(siteID, panelDir string, p Policy, ctx RenderContext) (*CompiledPol
 	}
 	return result, nil
 }
-func renderCondition(b *strings.Builder, variable, base string, c Condition) error {
+func renderCondition(b *strings.Builder, variable string, c preparedCondition) error {
 	yes, no := 1, 0
 	if c.Negate {
 		yes, no = 0, 1
@@ -179,11 +179,11 @@ func renderCondition(b *strings.Builder, variable, base string, c Condition) err
 	if c.Kind == "ip" {
 		fmt.Fprintf(b, "geo %s {\n    default %d;\n", variable, no)
 		seen := map[string]bool{}
-		for _, v := range c.Values {
-			p, _ := parseNetwork(v)
-			if !seen[p.String()] {
-				fmt.Fprintf(b, "    %s %d;\n", p, yes)
-				seen[p.String()] = true
+		for _, p := range c.networks {
+			key := p.String()
+			if !seen[key] {
+				fmt.Fprintf(b, "    %s %d;\n", key, yes)
+				seen[key] = true
 				if b.Len() > MaxRenderedBytes {
 					return fmt.Errorf("生成配置超过 64 MiB")
 				}
@@ -211,7 +211,7 @@ func renderCondition(b *strings.Builder, variable, base string, c Condition) err
 	}
 	fmt.Fprintf(b, "map %s %s {\n    default %d;\n", source, variable, fallback)
 	seen := map[string]bool{}
-	for _, v := range c.Values {
+	for i, v := range c.Values {
 		pattern := ""
 		switch c.Kind {
 		case "country":
@@ -227,11 +227,7 @@ func renderCondition(b *strings.Builder, variable, base string, c Condition) err
 			if v == "blocked" {
 				continue
 			}
-			expr, err := refererPattern(v)
-			if err != nil {
-				return err
-			}
-			pattern = "~*" + expr
+			pattern = "~*" + c.patterns[i]
 		}
 		if !seen[pattern] {
 			fmt.Fprintf(b, "    %s %d;\n", quote(pattern), yes)
@@ -254,26 +250,6 @@ func renderCondition(b *strings.Builder, variable, base string, c Condition) err
 var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
 func quote(s string) string { return `"` + quoteEscaper.Replace(s) + `"` }
-
-func expandServerNames(c Condition, names []string) Condition {
-	if c.Kind != "referer" {
-		return c
-	}
-	values := []string{}
-	for _, v := range c.Values {
-		if v == "server_names" {
-			for _, name := range names {
-				if _, err := refererPattern(name); err == nil && name != "server_names" {
-					values = append(values, name)
-				}
-			}
-		} else {
-			values = append(values, v)
-		}
-	}
-	c.Values = values
-	return c
-}
 
 func authSlotPath(panelDir, suffix string, slot int) string {
 	return filepath.Join(panelDir, "access-policy", fmt.Sprintf("%s-slot-%d.htpasswd", suffix, slot))

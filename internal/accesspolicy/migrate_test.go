@@ -158,3 +158,33 @@ func TestLegacyDraftPropagatesCorruptData(t *testing.T) {
 		t.Fatal("malformed old data must not silently produce missing restrictions")
 	}
 }
+
+func TestLegacyAuthGrouping(t *testing.T) {
+	db := policyTestDB(t)
+	accounts := repo.NewAuthAccountRepo(db)
+	for _, id := range []string{"z", "a"} {
+		if err := accounts.Create(&repo.AuthAccount{ID: id, Scope: "global", Username: id, PasswordHash: id + ":test", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := repo.NewAuthRuleRepo(db)
+	for i, id := range []string{"same", "empty"} {
+		if err := a.Create(&repo.SiteAuthRule{ID: id, SiteID: "site_policy", Name: id, Path: "/" + id, SortOrder: i, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.SetAccountIDs("same", []string{"z", "a"}); err != nil {
+		t.Fatal(err)
+	}
+	proxies := repo.NewProxyRepo(db)
+	if err := proxies.Create(&repo.SiteProxy{ID: "same", SiteID: "site_policy", Name: "api", LocationPath: "/api", UpstreamURL: "http://backend", AuthEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := proxies.SetAccountIDs("same", []string{"z"}); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := NewRepo(db).legacyAuthRules("site_policy")
+	if err != nil || len(rules) != 3 || !reflect.DeepEqual(rules[0].Action.AccountIDs, []string{"a", "z"}) || rules[1].SourceID != "empty" || len(rules[1].Action.AccountIDs) != 0 || rules[2].SourceType != "proxy" || !rules[2].SourceDisabled || !reflect.DeepEqual(rules[2].Action.AccountIDs, []string{"z"}) {
+		t.Fatalf("认证关联分组不符合旧规则顺序: %+v %v", rules, err)
+	}
+}

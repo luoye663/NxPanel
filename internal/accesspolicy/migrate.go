@@ -20,6 +20,11 @@ func (r *Repo) LegacyDraft(siteID string) (*Policy, error) {
 	if site == nil {
 		return nil, sql.ErrNoRows
 	}
+	return r.legacyDraft(site)
+}
+
+func (r *Repo) legacyDraft(site *repo.Site) (*Policy, error) {
+	siteID := site.ID
 	policy := &Policy{Mode: "legacy", Rules: []Rule{}, DefaultAction: Action{Type: "allow"},
 		ApplyStatus: "draft", Warnings: []string{}}
 	ipRules, err := repo.NewIPWhitelistRuleRepo(r.db).ListBySiteID(siteID)
@@ -170,45 +175,17 @@ func (r *Repo) LegacyDraft(siteID string) (*Policy, error) {
 				{Kind: "referer", Operator: "in", Values: referers, Negate: true}},
 			Action{Type: "deny", StatusCode: old.BlockStatus}))
 	}
-	authRepo := repo.NewAuthRuleRepo(r.db)
-	authRules, err := authRepo.ListBySiteID(siteID)
+	authRules, err := r.legacyAuthRules(siteID)
 	if err != nil {
 		return nil, err
 	}
-	for _, old := range authRules {
-		ids, err := authRepo.GetAccountIDs(old.ID)
-		if err != nil {
-			return nil, err
-		}
-		policy.Rules = append(policy.Rules, legacyRule("auth", old.ID, old.Name, old.Enabled,
-			[]Condition{legacyPath(old.Path)}, Action{Type: "auth", AccountIDs: ids}))
-	}
-	proxyRepo := repo.NewProxyRepo(r.db)
-	proxies, err := proxyRepo.ListBySiteID(siteID)
-	if err != nil {
-		return nil, err
-	}
-	proxyAuthCount := 0
-	for _, old := range proxies {
-		if !old.AuthEnabled {
-			continue
-		}
-		ids, err := proxyRepo.GetAccountIDs(old.ID)
-		if err != nil {
-			return nil, err
-		}
-		rule := legacyRule("proxy", old.ID, "反代密码："+old.Name, true,
-			[]Condition{legacyPath(old.LocationPath)}, Action{Type: "auth", AccountIDs: ids})
-		rule.SourceDisabled = !old.Enabled
-		policy.Rules = append(policy.Rules, rule)
-		proxyAuthCount++
-	}
+	policy.Rules = append(policy.Rules, authRules...)
 	policy.Rules = append(policy.Rules, allowRules...)
 	policy.Rules = append(policy.Rules, geoAllows...)
 	if geoFallback != nil {
 		policy.Rules = append(policy.Rules, *geoFallback)
 	}
-	if len(denyRules)+len(hotlinkRules)+len(authRules)+proxyAuthCount > 0 {
+	if len(denyRules)+len(hotlinkRules)+len(authRules) > 0 {
 		policy.Warnings = append(policy.Warnings,
 			"旧 location 最长前缀、正则及反代优先级无法等价转换为顺序规则。草稿先拒绝再验证密码；验证通过会结束检查。请核对重叠路径，原正则条件必须手动改为支持的条件后才能保存。")
 	}
@@ -250,4 +227,44 @@ func legacyStringList(raw, kind, name string) ([]string, error) {
 		return nil, fmt.Errorf("旧%s规则 %q 必须是列表", kind, name)
 	}
 	return values, nil
+}
+
+// 同一快照中读取旧认证与反代关联，只投影生成草稿需要的字段，避免逐规则查询及加载密码摘要。
+// 保持普通认证在前、反代在后，同名来源 ID 不能跨类型合并；无账户的规则仍需展示。
+func (r *Repo) legacyAuthRules(siteID string) ([]Rule, error) {
+	rows, err := r.db.Query(`SELECT kind,id,name,path,enabled,account_id FROM (
+ SELECT 'auth' AS kind,a.id,a.name,a.path,a.enabled,x.account_id,a.sort_order AS position,a.created_at AS sort_key,a.rowid AS seq
+ FROM site_auth_rules a LEFT JOIN site_auth_rule_accounts x ON x.rule_id=a.id WHERE a.site_id=?
+ UNION ALL
+ SELECT 'proxy',p.id,p.name,p.location_path,p.enabled,x.account_id,0,p.location_path,p.rowid
+ FROM site_proxy p LEFT JOIN site_proxy_auth_accounts x ON x.proxy_id=p.id WHERE p.site_id=? AND p.auth_enabled=1
+ ) ORDER BY kind,position,sort_key,seq,account_id`, siteID, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []Rule
+	for rows.Next() {
+		var kind, id, name, path string
+		var enabled int
+		var account sql.NullString
+		if err := rows.Scan(&kind, &id, &name, &path, &enabled, &account); err != nil {
+			return nil, err
+		}
+		n := len(result)
+		if n == 0 || result[n-1].SourceType != kind || result[n-1].SourceID != id {
+			rule := legacyRule(kind, id, name, enabled == 1, []Condition{legacyPath(path)}, Action{Type: "auth"})
+			if kind == "proxy" {
+				rule.Name = "反代密码：" + name
+				rule.Enabled = true
+				rule.SourceDisabled = enabled != 1
+			}
+			result = append(result, rule)
+		}
+		if account.Valid {
+			action := &result[len(result)-1].Action
+			action.AccountIDs = append(action.AccountIDs, account.String)
+		}
+	}
+	return result, rows.Err()
 }

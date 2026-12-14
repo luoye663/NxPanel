@@ -152,3 +152,28 @@ func TestPreviewNormalizesTrailingDotSegments(t *testing.T) {
 		t.Fatal("accepted above-root traversal rejected by nginx")
 	}
 }
+
+func TestPreparedConditionsKeepDraftAndOrder(t *testing.T) {
+	p := Policy{DefaultAction: Action{Type: "deny"}, Rules: []Rule{
+		{ID: "a", Enabled: true, Match: "all", Conditions: []Condition{{Kind: "ip", Values: []string{"192.0.2.9/24"}}, {Kind: "referer", Values: []string{"server_names"}}}, Action: Action{Type: "allow"}},
+		{ID: "b", Enabled: true, Match: "all", Action: Action{Type: "deny"}},
+	}}
+	ctx := RenderContext{ServerNames: []string{"example.org"}}
+	req := PreviewRequest{IP: "192.0.2.1", Path: "/", Referer: "https://example.org/"}
+	preview, err := Preview(p, req, ctx)
+	if err != nil || preview.MatchedRuleID != "a" || preview.Rules[1].Evaluated {
+		t.Fatalf("预览命中错误: %+v %v", preview, err)
+	}
+	compiled, err := Compile("site", "/panel", p, ctx)
+	if err != nil || !strings.Contains(compiled.GlobalContent, "192.0.2.0/24") || !strings.Contains(compiled.GlobalContent, "example") {
+		t.Fatalf("编译结果缺少网段或域名: %v", err)
+	}
+	if p.Rules[0].Conditions[1].Values[0] != "server_names" {
+		t.Fatal("编译修改了原始规则")
+	}
+	ctx.ServerNames = []string{"other.example"}
+	preview, err = Preview(p, req, ctx)
+	if err != nil || preview.MatchedRuleID != "b" {
+		t.Fatalf("沿用了旧域名: %+v %v", preview, err)
+	}
+}

@@ -12,7 +12,30 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var extension = regexp.MustCompile(`^\.?[A-Za-z0-9_-]{1,64}$`)
 var refererDomain = regexp.MustCompile(`^(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 
-func Validate(p Policy) error {
+// 预览与原生配置编译共用同一份有序条件。保留停用规则供预览展示，
+// 但不为它们展开域名；不能修改调用方用于持久化及版本比较的原始切片。
+type preparedRule struct {
+	Rule
+	tests []preparedCondition
+}
+type preparedCondition struct {
+	Condition
+	networks []netip.Prefix
+	patterns []string
+}
+
+func Validate(p Policy) error { return validatePolicy(p, nil, nil) }
+
+func prepareRules(p Policy, names []string) ([]preparedRule, error) {
+	if len(p.Rules) > MaxRules {
+		return nil, fmt.Errorf("访问规则不能超过 %d 条", MaxRules)
+	}
+	rules := make([]preparedRule, len(p.Rules))
+	err := validatePolicy(p, names, rules)
+	return rules, err
+}
+
+func validatePolicy(p Policy, names []string, out []preparedRule) error {
 	if p.Mode != "" && p.Mode != "legacy" && p.Mode != "unified" {
 		return fmt.Errorf("无效访问策略模式")
 	}
@@ -23,8 +46,8 @@ func Validate(p Policy) error {
 		return fmt.Errorf("默认动作: %w", err)
 	}
 	seen := map[string]bool{}
-	entries := 0
-	for _, r := range p.Rules {
+	entries, expanded := 0, 0
+	for i, r := range p.Rules {
 		if !identifier.MatchString(r.ID) || r.ID == "default" || seen[r.ID] {
 			return fmt.Errorf("规则 ID 无效或重复: %s", r.ID)
 		}
@@ -41,18 +64,30 @@ func Validate(p Policy) error {
 		if err := validateAction(r.Action); err != nil {
 			return fmt.Errorf("规则 %s: %w", r.ID, err)
 		}
+		active := out != nil && r.active()
+		if out != nil {
+			out[i].Rule = r
+		}
+		if active {
+			out[i].tests = make([]preparedCondition, 0, len(r.Conditions))
+		}
 		for _, c := range r.Conditions {
 			entries += len(c.Values)
 			if entries > MaxConditionValues {
 				return fmt.Errorf("条件值总数不能超过 %d", MaxConditionValues)
 			}
-			if err := validateCondition(c); err != nil {
+			test := preparedCondition{Condition: c}
+			if err := test.prepare(names, active, &expanded); err != nil {
 				return fmt.Errorf("规则 %s: %w", r.ID, err)
+			}
+			if active {
+				out[i].tests = append(out[i].tests, test)
 			}
 		}
 	}
 	return nil
 }
+
 func validateAction(a Action) error {
 	switch a.Type {
 	case "allow":
@@ -80,12 +115,17 @@ func validateAction(a Action) error {
 	}
 	return nil
 }
-func validateCondition(c Condition) error {
+
+func (c *preparedCondition) prepare(names []string, active bool, expanded *int) error {
 	if len(c.Values) == 0 {
 		return fmt.Errorf("条件至少需要一个值")
 	}
 	if c.Kind != "path" && c.Operator != "" && c.Operator != "in" {
 		return fmt.Errorf("无效条件操作符")
+	}
+	var refs []string
+	if active && c.Kind == "ip" {
+		c.networks = make([]netip.Prefix, 0, len(c.Values))
 	}
 	for _, v := range c.Values {
 		if len(v) > 4096 || !utf8.ValidString(v) || strings.ContainsAny(v, "\x00\r\n") {
@@ -93,8 +133,12 @@ func validateCondition(c Condition) error {
 		}
 		switch c.Kind {
 		case "ip":
-			if _, err := parseNetwork(v); err != nil {
+			prefix, err := parseNetwork(v)
+			if err != nil {
 				return fmt.Errorf("无效 IP/CIDR: %s", v)
+			}
+			if active {
+				c.networks = append(c.networks, prefix)
 			}
 		case "country":
 			v = strings.ToUpper(v)
@@ -110,15 +154,46 @@ func validateCondition(c Condition) error {
 				return fmt.Errorf("无效文件后缀: %s", v)
 			}
 		case "referer":
-			if _, err := refererPattern(v); err != nil {
+			pattern, err := refererPattern(v)
+			if err != nil {
 				return err
+			}
+			if !active {
+				continue
+			}
+			if v == "server_names" {
+				for _, name := range names {
+					if name == "server_names" {
+						continue
+					}
+					expr, err := refererPattern(name)
+					if err != nil {
+						continue
+					}
+					if len(refs) >= MaxConditionValues-*expanded {
+						return fmt.Errorf("展开后的 Referer 条件值过多")
+					}
+					refs = append(refs, name)
+					c.patterns = append(c.patterns, expr)
+				}
+			} else {
+				refs = append(refs, v)
+				c.patterns = append(c.patterns, pattern)
 			}
 		default:
 			return fmt.Errorf("无效条件类型: %s", c.Kind)
 		}
 	}
+	if active && c.Kind == "referer" {
+		*expanded += len(refs)
+		if *expanded > MaxConditionValues {
+			return fmt.Errorf("展开后的 Referer 条件值过多")
+		}
+		c.Values = refs
+	}
 	return nil
 }
+
 func parseNetwork(v string) (netip.Prefix, error) {
 	if a, err := netip.ParseAddr(v); err == nil {
 		a = a.Unmap()

@@ -99,19 +99,20 @@ func (s *Service) requireSite(siteID string) (*repo.Site, error) {
 }
 
 func (s *Service) Get(siteID string) (*Policy, error) {
-	if _, err := s.requireSite(siteID); err != nil {
+	site, err := s.requireSite(siteID)
+	if err != nil {
 		return nil, err
 	}
 	p, err := s.store.Get(siteID)
 	if err != nil || p != nil {
 		return p, err
 	}
-	return s.store.LegacyDraft(siteID)
+	return s.store.legacyDraft(site)
 }
 
 func needsCountry(p Policy) bool {
 	for _, rule := range p.Rules {
-		if !rule.Enabled || rule.SourceDisabled {
+		if !rule.active() {
 			continue
 		}
 		for _, condition := range rule.Conditions {
@@ -175,7 +176,7 @@ func (s *Service) renderContext(site *repo.Site, p Policy) (policyInputs, error)
 		renderCtx.LookupCountry = s.geo.LookupCountry
 	}
 	for _, rule := range p.Rules {
-		if !rule.Enabled || rule.SourceDisabled || rule.Action.Type != "auth" {
+		if !rule.active() || rule.Action.Type != "auth" {
 			continue
 		}
 		body, err := authBody(byID, rule.Action.AccountIDs)

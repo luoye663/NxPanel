@@ -31,6 +31,9 @@ type Rule struct {
 	SourceType     string      `json:"source_type,omitempty"`
 	SourceID       string      `json:"source_id,omitempty"`
 }
+
+func (r Rule) active() bool { return r.Enabled && !r.SourceDisabled }
+
 type Condition struct {
 	Kind     string   `json:"kind"`
 	Operator string   `json:"operator"`
