@@ -7,20 +7,26 @@ import (
 	"time"
 )
 
+const requestRateDefaultShards = 16
+
 type requestBucket struct {
 	tokens   float64
 	updated  time.Time
 	lastSeen time.Time
 }
 
-// RequestTokenBucket is a bounded per-key token bucket.
-type RequestTokenBucket struct {
+type requestBucketShard struct {
 	mu         sync.Mutex
-	rate       float64
-	burst      float64
 	maxEntries int
 	buckets    map[string]*requestBucket
-	now        func() time.Time
+}
+
+// RequestTokenBucket is a bounded per-key token bucket sharded to reduce lock contention.
+type RequestTokenBucket struct {
+	rate   float64
+	burst  float64
+	shards []requestBucketShard
+	now    func() time.Time
 }
 
 func NewRequestTokenBucket(rate float64, burst, maxEntries int) *RequestTokenBucket {
@@ -33,27 +39,54 @@ func NewRequestTokenBucket(rate float64, burst, maxEntries int) *RequestTokenBuc
 	if maxEntries <= 0 {
 		maxEntries = 4096
 	}
+	shardCount := requestRateDefaultShards
+	if maxEntries < shardCount {
+		shardCount = maxEntries
+	}
+	shards := make([]requestBucketShard, shardCount)
+	base := maxEntries / shardCount
+	rem := maxEntries % shardCount
+	for i := range shards {
+		capEntries := base
+		if i < rem {
+			capEntries++
+		}
+		shards[i] = requestBucketShard{
+			maxEntries: capEntries,
+			buckets:    make(map[string]*requestBucket),
+		}
+	}
 	return &RequestTokenBucket{
-		rate:       rate,
-		burst:      float64(burst),
-		maxEntries: maxEntries,
-		buckets:    make(map[string]*requestBucket),
-		now:        time.Now,
+		rate:   rate,
+		burst:  float64(burst),
+		shards: shards,
+		now:    time.Now,
 	}
 }
 
+func (l *RequestTokenBucket) shardFor(key string) *requestBucketShard {
+	// FNV-1a 32-bit inline hash avoids allocating hash.Hash32 on every request.
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return &l.shards[int(h%uint32(len(l.shards)))]
+}
+
 func (l *RequestTokenBucket) Allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	shard := l.shardFor(key)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
 
 	now := l.now()
-	b := l.buckets[key]
+	b := shard.buckets[key]
 	if b == nil {
-		if len(l.buckets) >= l.maxEntries {
-			l.evictOldestLocked()
+		if len(shard.buckets) >= shard.maxEntries {
+			shard.evictOldestLocked()
 		}
 		b = &requestBucket{tokens: l.burst, updated: now}
-		l.buckets[key] = b
+		shard.buckets[key] = b
 	}
 	elapsed := now.Sub(b.updated).Seconds()
 	if elapsed > 0 {
@@ -68,21 +101,25 @@ func (l *RequestTokenBucket) Allow(key string) bool {
 	return true
 }
 
-func (l *RequestTokenBucket) evictOldestLocked() {
+func (s *requestBucketShard) evictOldestLocked() {
 	var oldestKey string
 	var oldest time.Time
-	for key, bucket := range l.buckets {
+	for key, bucket := range s.buckets {
 		if oldestKey == "" || bucket.lastSeen.Before(oldest) {
 			oldestKey, oldest = key, bucket.lastSeen
 		}
 	}
-	delete(l.buckets, oldestKey)
+	delete(s.buckets, oldestKey)
 }
 
 func (l *RequestTokenBucket) Len() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.buckets)
+	total := 0
+	for i := range l.shards {
+		l.shards[i].mu.Lock()
+		total += len(l.shards[i].buckets)
+		l.shards[i].mu.Unlock()
+	}
+	return total
 }
 
 func RequestRateLimit(limiter *RequestTokenBucket) func(http.Handler) http.Handler {

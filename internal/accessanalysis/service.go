@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
-	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,7 +204,18 @@ func (s *Service) scan(ctx context.Context, siteID string, req ScanRequest, requ
 	if req.IncludeRotated != nil {
 		includeRotated = *req.IncludeRotated
 	}
-	result, err := s.agent.AccessAnalysisScan(ctx, &AgentScanRequest{Path: site.AccessLogPath, FromTime: job.RangeStart, ToTime: job.RangeEnd, MaxBytes: defaultScanMaxBytes, MaxLines: defaultScanMaxLines, Format: settings.LogFormat, CustomPattern: settings.CustomPattern, Cursor: cursor, IncludeRotated: includeRotated, NormalizeQuery: settings.NormalizeQuery, CollectEntries: settings.SaveEntries, MaxEntries: settings.MaxEntries})
+	var rotatedCursors map[string]Cursor
+	if includeRotated {
+		allCursors, cerr := s.repo.ListCursors(ctx, siteID)
+		if cerr != nil {
+			return nil, app.NewAppError(app.ErrInternalError, cerr.Error(), nil)
+		}
+		delete(allCursors, site.AccessLogPath)
+		if len(allCursors) > 0 {
+			rotatedCursors = allCursors
+		}
+	}
+	result, err := s.agent.AccessAnalysisScan(ctx, &AgentScanRequest{Path: site.AccessLogPath, FromTime: job.RangeStart, ToTime: job.RangeEnd, MaxBytes: defaultScanMaxBytes, MaxLines: defaultScanMaxLines, Format: settings.LogFormat, CustomPattern: settings.CustomPattern, Cursor: cursor, RotatedCursors: rotatedCursors, IncludeRotated: includeRotated, NormalizeQuery: settings.NormalizeQuery, CollectEntries: settings.SaveEntries, MaxEntries: settings.MaxEntries})
 	durationMS := time.Since(start).Milliseconds()
 	if err != nil {
 		return nil, app.NewAppError(app.ErrAgentUnavailable, "扫描访问日志失败: "+err.Error(), nil)
@@ -322,7 +333,6 @@ func (s *Service) ExportCSV(ctx context.Context, w io.Writer, kind, siteID strin
 	if err := s.validateQuerySite(ctx, siteID, &q); err != nil {
 		return err
 	}
-	q.Page, q.PageSize = 1, exportPageSize
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
 	headings := map[string][]string{
@@ -333,79 +343,72 @@ func (s *Service) ExportCSV(ctx context.Context, w io.Writer, kind, siteID strin
 	if err := cw.Write(headings[kind]); err != nil {
 		return err
 	}
+	var rowBuf [10]string
 	written := 0
-	for written < exportMaxRows {
+	writeRow := func(fields []string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rows, err := s.exportPage(ctx, cw, kind, siteID, q, exportMaxRows-written)
-		if err != nil {
+		if err := cw.Write(fields); err != nil {
 			return err
 		}
-		written += rows
-		cw.Flush()
-		if err := cw.Error(); err != nil {
-			return err
+		written++
+		if written%exportPageSize == 0 {
+			cw.Flush()
+			if err := cw.Error(); err != nil {
+				return err
+			}
 		}
-		if rows < q.PageSize {
-			return nil
-		}
-		q.Page++
+		return nil
 	}
-	return nil
-}
-
-func (s *Service) exportPage(ctx context.Context, cw *csv.Writer, kind, siteID string, q Query, remaining int) (int, error) {
-	write := func(row []string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return cw.Write(row)
-	}
+	var streamErr error
 	switch kind {
 	case "paths":
-		page, err := s.repo.Paths(ctx, siteID, q)
-		if err != nil {
-			return 0, err
-		}
-		for i, item := range page.Items {
-			if i >= remaining {
-				return i, nil
-			}
-			if err := write([]string{safeCSV(item.Date), safeCSV(item.Path), fmt.Sprint(item.Requests), fmt.Sprint(item.UniqueIPs), fmt.Sprint(item.Status2xx), fmt.Sprint(item.Status3xx), fmt.Sprint(item.Status4xx), fmt.Sprint(item.Status5xx), fmt.Sprint(item.Bytes), safeCSV(item.LastSeenAt)}); err != nil {
-				return i, err
-			}
-		}
-		return len(page.Items), nil
+		streamErr = s.repo.StreamPaths(ctx, siteID, q, exportMaxRows, func(item PathStat) error {
+			rowBuf[0] = safeCSV(item.Date)
+			rowBuf[1] = safeCSV(item.Path)
+			rowBuf[2] = strconv.FormatInt(item.Requests, 10)
+			rowBuf[3] = strconv.FormatInt(item.UniqueIPs, 10)
+			rowBuf[4] = strconv.FormatInt(item.Status2xx, 10)
+			rowBuf[5] = strconv.FormatInt(item.Status3xx, 10)
+			rowBuf[6] = strconv.FormatInt(item.Status4xx, 10)
+			rowBuf[7] = strconv.FormatInt(item.Status5xx, 10)
+			rowBuf[8] = strconv.FormatInt(item.Bytes, 10)
+			rowBuf[9] = safeCSV(item.LastSeenAt)
+			return writeRow(rowBuf[:10])
+		})
 	case "ips":
-		page, err := s.repo.IPs(ctx, siteID, q)
-		if err != nil {
-			return 0, err
-		}
-		for i, item := range page.Items {
-			if i >= remaining {
-				return i, nil
-			}
-			if err := write([]string{safeCSV(item.Date), safeCSV(item.IP), fmt.Sprint(item.Requests), fmt.Sprint(item.UniquePaths), fmt.Sprint(item.ErrorRequests), fmt.Sprint(item.Bytes), safeCSV(item.FirstSeenAt), safeCSV(item.LastSeenAt), safeCSV(item.SampleUserAgent)}); err != nil {
-				return i, err
-			}
-		}
-		return len(page.Items), nil
+		streamErr = s.repo.StreamIPs(ctx, siteID, q, exportMaxRows, func(item IPStat) error {
+			rowBuf[0] = safeCSV(item.Date)
+			rowBuf[1] = safeCSV(item.IP)
+			rowBuf[2] = strconv.FormatInt(item.Requests, 10)
+			rowBuf[3] = strconv.FormatInt(item.UniquePaths, 10)
+			rowBuf[4] = strconv.FormatInt(item.ErrorRequests, 10)
+			rowBuf[5] = strconv.FormatInt(item.Bytes, 10)
+			rowBuf[6] = safeCSV(item.FirstSeenAt)
+			rowBuf[7] = safeCSV(item.LastSeenAt)
+			rowBuf[8] = safeCSV(item.SampleUserAgent)
+			return writeRow(rowBuf[:9])
+		})
 	default:
-		page, err := s.repo.Entries(ctx, siteID, q)
-		if err != nil {
-			return 0, err
-		}
-		for i, item := range page.Items {
-			if i >= remaining {
-				return i, nil
-			}
-			if err := write([]string{safeCSV(item.TS), safeCSV(item.IP), safeCSV(item.Method), safeCSV(item.Path), fmt.Sprint(item.Status), fmt.Sprint(item.Bytes), safeCSV(item.Referer), safeCSV(item.UserAgent), safeCSV(item.AnomalyReason)}); err != nil {
-				return i, err
-			}
-		}
-		return len(page.Items), nil
+		streamErr = s.repo.StreamEntries(ctx, siteID, q, exportMaxRows, func(item Entry) error {
+			rowBuf[0] = safeCSV(item.TS)
+			rowBuf[1] = safeCSV(item.IP)
+			rowBuf[2] = safeCSV(item.Method)
+			rowBuf[3] = safeCSV(item.Path)
+			rowBuf[4] = strconv.Itoa(item.Status)
+			rowBuf[5] = strconv.FormatInt(item.Bytes, 10)
+			rowBuf[6] = safeCSV(item.Referer)
+			rowBuf[7] = safeCSV(item.UserAgent)
+			rowBuf[8] = safeCSV(item.AnomalyReason)
+			return writeRow(rowBuf[:9])
+		})
 	}
+	if streamErr != nil {
+		return streamErr
+	}
+	cw.Flush()
+	return cw.Error()
 }
 
 func (s *Service) requireSiteContext(ctx context.Context, siteID string) (*repo.Site, error) {

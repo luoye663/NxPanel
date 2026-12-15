@@ -662,7 +662,10 @@ func classifyError(errMsg string) string {
 }
 
 func (svc *Service) getOrCreateAccount(email, dirURL string) (*acmeUser, error) {
-	existing, _ := svc.acmeRepo.GetAccountByEmail(email)
+	existing, err := svc.acmeRepo.GetAccountByEmail(email)
+	if err != nil {
+		return nil, fmt.Errorf("查询已有 ACME 账号失败: %w", err)
+	}
 
 	if existing != nil {
 		block, _ := pem.Decode([]byte(existing.PrivateKeyPEM))

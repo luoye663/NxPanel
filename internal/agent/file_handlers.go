@@ -16,11 +16,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentproto"
 	"github.com/luoye663/nxpanel/internal/app"
+	"github.com/luoye663/nxpanel/internal/security"
 	"github.com/luoye663/nxpanel/internal/upload"
 )
 
@@ -179,12 +181,11 @@ func (s *Server) handleFilesRead(w http.ResponseWriter, r *http.Request) {
 // ============================================================
 
 func (s *Server) handleFilesWrite(w http.ResponseWriter, r *http.Request) {
-	s.transactionMu.Lock()
-	defer s.transactionMu.Unlock()
 	var req FilesWriteRequest
 	if !decodeFileRequest(w, r, &req) {
 		return
 	}
+	defer s.lockNginxFileMutation(req.Path)()
 
 	path, err := s.getPolicy().Validate(req.Path)
 	if err != nil {
@@ -527,8 +528,17 @@ func readFileWithinLimit(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+var copyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
+
 func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
-	buf := make([]byte, 32*1024)
+	bufPtr := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var written int64
 	for {
 		select {
@@ -958,7 +968,19 @@ func extractTar(policy *PathPolicy, archivePath, destDir string, gzipped bool) e
 	return extractTarWithLimits(context.Background(), policy, archivePath, destDir, gzipped, defaultArchiveLimits())
 }
 
+func resolveArchiveDestRoot(destDir string) (string, error) {
+	return security.ResolveAllowedRoot(destDir)
+}
+
 func safeExtractTarget(policy *PathPolicy, destDir, entryName string) (string, error) {
+	destReal, err := security.ResolveAllowedRoot(destDir)
+	if err != nil {
+		return "", fmt.Errorf("非法文件路径: %s", entryName)
+	}
+	return safeExtractTargetWithDestReal(policy, destDir, destReal, entryName)
+}
+
+func safeExtractTargetWithDestReal(policy *PathPolicy, destDir, destReal, entryName string) (string, error) {
 	// 归档条目来自外部输入，先拒绝空名、绝对路径、.. 和 Windows 反斜杠穿越。
 	if entryName == "" || strings.Contains(entryName, "\\") || filepath.IsAbs(entryName) {
 		return "", fmt.Errorf("非法文件路径: %s", entryName)
@@ -969,12 +991,8 @@ func safeExtractTarget(policy *PathPolicy, destDir, entryName string) (string, e
 	}
 
 	target := filepath.Join(destDir, cleanEntry)
-	// 第一层限制：目标必须仍在本次解压目录内，防止条目逃逸到同一白名单的其它目录。
-	if _, err := NewPathPolicy([]string{destDir}).Validate(target); err != nil {
-		return "", fmt.Errorf("非法文件路径: %s", entryName)
-	}
-	// 第二层限制：复用全局 PathPolicy，解析最近存在父目录，阻断 destDir/link-out/new 这类 symlink 绕出。
-	cleanTarget, err := policy.Validate(target)
+	// 单次真实路径解析同时校验目标处于解压目录内及全局 PathPolicy 白名单内，阻断 symlink 绕出。
+	cleanTarget, err := policy.ValidateWithin(target, destReal)
 	if err != nil {
 		return "", fmt.Errorf("非法文件路径: %s", entryName)
 	}

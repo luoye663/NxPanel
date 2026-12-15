@@ -14,13 +14,8 @@ var nginxBinCandidates = []string{
 }
 
 func FindNginxBin() string {
-	if path, err := exec.Command("which", "nginx").Output(); err == nil {
-		if p := strings.TrimSpace(string(path)); p != "" {
-			return p
-		}
-	}
-	if path, err := exec.Command("which", "openresty").Output(); err == nil {
-		if p := strings.TrimSpace(string(path)); p != "" {
+	for _, name := range []string{"nginx", "openresty"} {
+		if p, err := exec.LookPath(name); err == nil && p != "" {
 			return p
 		}
 	}

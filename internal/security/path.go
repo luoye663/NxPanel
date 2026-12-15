@@ -14,6 +14,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -28,44 +29,18 @@ import (
 //
 // 返回清理后的安全路径，或错误。
 func CleanAbsWithin(path string, allowedRoots []string) (string, error) {
-	// 基本合法性检查
-	if err := validatePathBasics(path); err != nil {
-		return "", err
-	}
-
-	// 必须是绝对路径
-	if !filepath.IsAbs(path) {
-		return "", errors.New("路径必须是绝对路径")
-	}
-
-	// 清理路径（去除多余的 /、处理 .. 等）
-	clean := filepath.Clean(path)
-
-	// 额外检查：清理后的路径不应包含 ".."
-	// filepath.Clean 会处理 ".."，但我们在清理后再次确认
-	if strings.Contains(clean, "..") {
-		return "", errors.New("路径不允许包含 \"..\"")
-	}
-
-	// 解析目标真实路径：目标不存在时也要解析最近存在父目录，防止 /allowed/link/new
-	// 这类路径中的 link 指向白名单外，最终写入落到非授权目录。
-	realPath, err := resolveExistingParentRealPath(clean)
+	clean, realPath, err := ResolvePath(path)
 	if err != nil {
 		return "", err
 	}
 
 	// 检查路径是否在任一允许的根目录下
 	for _, root := range allowedRoots {
-		rootReal, err := cleanAllowedRoot(root)
+		rootReal, err := ResolveAllowedRoot(root)
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(rootReal, realPath)
-		if err != nil {
-			continue
-		}
-		// 如果相对路径不以 ".." 开头，说明路径在根目录内
-		if rel != ".." && !strings.HasPrefix(rel, "../") {
+		if IsWithinRealRoot(realPath, rootReal) {
 			return clean, nil
 		}
 	}
@@ -73,10 +48,28 @@ func CleanAbsWithin(path string, allowedRoots []string) (string, error) {
 	return "", errors.New("路径不在允许的目录范围内")
 }
 
-// cleanAllowedRoot 清理并尽量解析白名单根目录。
-// 根目录本身如果是 symlink，应按真实目标参与比较；根目录尚不存在时保留 clean 后的路径，
-// 兼容配置预先声明目录、后续再创建的场景。
-func cleanAllowedRoot(root string) (string, error) {
+// ResolvePath 对路径进行基础合法性校验、清理并解析最近存在父目录的真实路径。
+func ResolvePath(path string) (string, string, error) {
+	if err := validatePathBasics(path); err != nil {
+		return "", "", err
+	}
+	if !filepath.IsAbs(path) {
+		return "", "", errors.New("路径必须是绝对路径")
+	}
+	clean := filepath.Clean(path)
+	if strings.Contains(clean, "..") {
+		return "", "", errors.New("路径不允许包含 \"..\"")
+	}
+	realPath, err := resolveExistingParentRealPath(clean)
+	if err != nil {
+		return "", "", err
+	}
+	return clean, realPath, nil
+}
+
+// ResolveAllowedRoot 清理并尽量解析白名单根目录。
+// 根目录本身如果是 symlink，应按真实目标参与比较；根目录尚不存在时解析最近存在父目录并拼回剩余片段。
+func ResolveAllowedRoot(root string) (string, error) {
 	if err := validatePathBasics(root); err != nil {
 		return "", err
 	}
@@ -92,6 +85,17 @@ func cleanAllowedRoot(root string) (string, error) {
 	return realRoot, nil
 }
 
+// IsWithinRealRoot 检查已解析的真实路径是否位于已解析的真实根目录之内（含相等）。
+func IsWithinRealRoot(realPath, rootReal string) bool {
+	if realPath == rootReal {
+		return true
+	}
+	if rootReal == string(filepath.Separator) {
+		return strings.HasPrefix(realPath, string(filepath.Separator))
+	}
+	return len(realPath) > len(rootReal) && realPath[len(rootReal)] == filepath.Separator && strings.HasPrefix(realPath, rootReal)
+}
+
 // resolveExistingParentRealPath 解析路径中“最近存在的父目录”的真实路径。
 // 对新文件或 mkdir 多级目录，完整目标可能还不存在；此时不能直接回退 clean 路径，
 // 必须先解析已存在父目录中的 symlink，再拼回剩余不存在的路径片段。
@@ -101,7 +105,7 @@ func resolveExistingParentRealPath(clean string) (string, error) {
 	}
 
 	current := clean
-	missingParts := []string{}
+	var missingParts []string
 	for {
 		if current == string(filepath.Separator) || current == "." || current == "" {
 			return "", errors.New("路径不存在且没有可解析的父目录")
@@ -116,14 +120,17 @@ func resolveExistingParentRealPath(clean string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			parts := append([]string{filepath.Clean(realParent)}, missingParts...)
+			slices.Reverse(missingParts)
+			parts := make([]string, 0, len(missingParts)+1)
+			parts = append(parts, filepath.Clean(realParent))
+			parts = append(parts, missingParts...)
 			return filepath.Clean(filepath.Join(parts...)), nil
 		}
 		if !os.IsNotExist(err) {
 			return "", err
 		}
 
-		missingParts = append([]string{filepath.Base(current)}, missingParts...)
+		missingParts = append(missingParts, filepath.Base(current))
 		parent := filepath.Dir(current)
 		if parent == current {
 			return "", errors.New("路径不存在且没有可解析的父目录")

@@ -50,7 +50,7 @@ func Scan(s string, visit func(Token) error) error {
 						continue
 					}
 				}
-				if quote == 0 && strings.IndexByte(" \t\r\n{};#", c) >= 0 {
+				if quote == 0 && strings.IndexByte(" \t\r\n{};", c) >= 0 {
 					break
 				}
 				if c == '\\' {

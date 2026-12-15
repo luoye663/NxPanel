@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -98,6 +99,11 @@ func (u *Updater) Serve() error {
 		u.work.Lock()
 		go func() {
 			defer u.work.Unlock()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("更新守护进程启动回滚发生 panic", "panic", r)
+				}
+			}()
 			u.rollback(state, errors.New("activation interrupted"))
 		}()
 	} else if !u.state.Busy() {

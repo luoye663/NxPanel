@@ -21,6 +21,8 @@ type Collector struct {
 	prevProc map[int]procStat
 	prevTime time.Time
 	cpuInfo  CPUInfo
+	osName   string
+	osPretty string
 	pageSize uint64
 }
 
@@ -39,12 +41,15 @@ type diskStat struct {
 type procStat struct{ ticks uint64 }
 
 func NewCollector() *Collector {
+	osName, osPretty := readOSRelease()
 	return &Collector{
 		prevCPU:  make(map[string]cpuStat),
 		prevNet:  make(map[string]netStat),
 		prevDisk: make(map[string]diskStat),
 		prevProc: make(map[int]procStat),
 		cpuInfo:  readCPUInfo(),
+		osName:   osName,
+		osPretty: osPretty,
 		pageSize: uint64(os.Getpagesize()),
 	}
 }
@@ -82,7 +87,7 @@ func (c *Collector) Collect(opts CollectOptions) (Snapshot, error) {
 	c.prevTime = now
 	return Snapshot{
 		Timestamp: now.Unix(),
-		System:    readSystemMetrics(),
+		System:    c.readSystemMetrics(),
 		Load:      load,
 		CPU:       cpu,
 		Memory:    mem,
@@ -93,8 +98,7 @@ func (c *Collector) Collect(opts CollectOptions) (Snapshot, error) {
 	}, nil
 }
 
-func readSystemMetrics() SystemMetrics {
-	name, pretty := readOSRelease()
+func (c *Collector) readSystemMetrics() SystemMetrics {
 	uptime := 0.0
 	data, err := os.ReadFile("/proc/uptime")
 	if err == nil {
@@ -103,7 +107,7 @@ func readSystemMetrics() SystemMetrics {
 			uptime, _ = strconv.ParseFloat(fields[0], 64)
 		}
 	}
-	return SystemMetrics{Name: name, PrettyName: pretty, UptimeSeconds: uptime}
+	return SystemMetrics{Name: c.osName, PrettyName: c.osPretty, UptimeSeconds: uptime}
 }
 
 func readOSRelease() (string, string) {
@@ -482,50 +486,77 @@ func (c *Collector) readTopProcesses(delta float64, totalMem uint64) TopProcessM
 	if err != nil {
 		return TopProcessMetrics{}
 	}
-	current := make(map[int]procStat)
-	items := make([]ProcessInfo, 0, 64)
+	const topLimit = 5
+	current := make(map[int]procStat, len(c.prevProc))
+	cpuTop := make([]ProcessInfo, 0, topLimit)
+	memTop := make([]ProcessInfo, 0, topLimit)
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
 			continue
 		}
-		p, ok := c.readProcess(pid, totalMem)
+		p, ticks, ok := c.readProcess(pid, totalMem)
 		if !ok {
 			continue
 		}
-		ticks := uint64(p.CPUPercent)
 		current[pid] = procStat{ticks: ticks}
-		prev, hasPrev := c.prevProc[pid]
-		p.CPUPercent = 0
-		if hasPrev {
+		if prev, hasPrev := c.prevProc[pid]; hasPrev {
 			// 进程 CPU 使用率同样基于 utime+stime 的 tick 差值计算。
 			p.CPUPercent = float64(deltaAt(ticks, prev.ticks)) / ticksPerSecond() / delta * 100
 		}
-		items = append(items, p)
+		cpuTop = insertTopProcess(cpuTop, p, topLimit, func(a, b ProcessInfo) bool { return a.CPUPercent > b.CPUPercent })
+		memTop = insertTopProcess(memTop, p, topLimit, func(a, b ProcessInfo) bool { return a.RSSBytes > b.RSSBytes })
 	}
 	c.prevProc = current
-	cpuTop := append([]ProcessInfo(nil), items...)
-	memTop := append([]ProcessInfo(nil), items...)
-	sort.Slice(cpuTop, func(i, j int) bool { return cpuTop[i].CPUPercent > cpuTop[j].CPUPercent })
-	sort.Slice(memTop, func(i, j int) bool { return memTop[i].RSSBytes > memTop[j].RSSBytes })
-	return TopProcessMetrics{CPU: topN(cpuTop, 5), Memory: topN(memTop, 5)}
+	// 仅对选出的 Top 进程读取 /proc/<pid>/cmdline，避免遍历全部进程打开上千次文件。
+	cmdCache := make(map[int]string, len(cpuTop)+len(memTop))
+	fillCmdline := func(list []ProcessInfo) {
+		for i := range list {
+			cmd, ok := cmdCache[list[i].PID]
+			if !ok {
+				cmd = readCmdline(list[i].PID)
+				if cmd == "" {
+					cmd = list[i].Name
+				}
+				cmdCache[list[i].PID] = cmd
+			}
+			list[i].Command = cmd
+		}
+	}
+	fillCmdline(cpuTop)
+	fillCmdline(memTop)
+	return TopProcessMetrics{CPU: cpuTop, Memory: memTop}
 }
 
-func (c *Collector) readProcess(pid int, totalMem uint64) (ProcessInfo, bool) {
+func insertTopProcess(top []ProcessInfo, item ProcessInfo, limit int, better func(a, b ProcessInfo) bool) []ProcessInfo {
+	if len(top) < limit {
+		top = append(top, item)
+	} else if !better(item, top[limit-1]) {
+		return top
+	} else {
+		top[limit-1] = item
+	}
+	for i := len(top) - 1; i > 0 && better(top[i], top[i-1]); i-- {
+		top[i], top[i-1] = top[i-1], top[i]
+	}
+	return top
+}
+
+func (c *Collector) readProcess(pid int, totalMem uint64) (ProcessInfo, uint64, bool) {
 	statData, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return ProcessInfo{}, false
+		return ProcessInfo{}, 0, false
 	}
 	line := string(statData)
 	end := strings.LastIndex(line, ")")
 	start := strings.Index(line, "(")
 	if start < 0 || end < start {
-		return ProcessInfo{}, false
+		return ProcessInfo{}, 0, false
 	}
 	name := line[start+1 : end]
 	fields := strings.Fields(line[end+2:])
 	if len(fields) < 22 {
-		return ProcessInfo{}, false
+		return ProcessInfo{}, 0, false
 	}
 	utime, _ := strconv.ParseUint(fields[11], 10, 64)
 	stime, _ := strconv.ParseUint(fields[12], 10, 64)
@@ -534,15 +565,11 @@ func (c *Collector) readProcess(pid int, totalMem uint64) (ProcessInfo, bool) {
 	if rssPages > 0 {
 		rss = uint64(rssPages) * c.pageSize
 	}
-	cmd := readCmdline(pid)
-	if cmd == "" {
-		cmd = name
-	}
 	memPercent := 0.0
 	if totalMem > 0 {
 		memPercent = float64(rss) / float64(totalMem) * 100
 	}
-	return ProcessInfo{PID: pid, Name: name, Command: cmd, CPUPercent: float64(utime + stime), MemPercent: memPercent, RSSBytes: rss}, true
+	return ProcessInfo{PID: pid, Name: name, MemPercent: memPercent, RSSBytes: rss}, utime + stime, true
 }
 
 func readCmdline(pid int) string {
@@ -630,17 +657,21 @@ func clamp(v, min, max float64) float64 {
 
 func ticksPerSecond() float64 { return 100 }
 
-func isRealFS(fsType, device string) bool {
-	if device == "" || strings.HasPrefix(device, "none") {
-		return false
-	}
-	blocked := map[string]bool{
+var (
+	blockedFSTypes = map[string]bool{
 		"proc": true, "sysfs": true, "devtmpfs": true, "tmpfs": true, "devpts": true,
 		"cgroup": true, "cgroup2": true, "pstore": true, "bpf": true, "securityfs": true,
 		"debugfs": true, "tracefs": true, "configfs": true, "fusectl": true, "mqueue": true,
 		"hugetlbfs": true, "rpc_pipefs": true, "overlay": true, "squashfs": true, "autofs": true,
 	}
-	return !blocked[fsType]
+	mountReplacer = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+)
+
+func isRealFS(fsType, device string) bool {
+	if device == "" || strings.HasPrefix(device, "none") {
+		return false
+	}
+	return !blockedFSTypes[fsType]
 }
 
 func isRealBlockDevice(name string) bool {
@@ -660,8 +691,10 @@ func isRealBlockDevice(name string) bool {
 }
 
 func unescapeMount(s string) string {
-	replacer := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-	return replacer.Replace(s)
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
+	return mountReplacer.Replace(s)
 }
 
 func naturalLess(a, b string) bool {

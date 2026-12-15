@@ -6,17 +6,32 @@ import (
 	"time"
 )
 
+type dateKey struct {
+	date  string
+	value string
+}
+
+type anomalyKey struct {
+	date   string
+	kind   string
+	target string
+}
+
 type Aggregator struct {
-	from       time.Time
-	to         time.Time
-	limits     AggregationLimits
-	distinct   int
-	hourly     map[string]*hourBucket
-	paths      map[string]*pathBucket
-	ips        map[string]*ipBucket
-	anomalies  map[string]*Anomaly
-	entries    []Entry
-	truncation TruncationStats
+	from         time.Time
+	to           time.Time
+	limits       AggregationLimits
+	distinct     int
+	hourly       map[string]*hourBucket
+	paths        map[dateKey]*pathBucket
+	ips          map[dateKey]*ipBucket
+	anomalies    map[anomalyKey]*Anomaly
+	entries      []Entry
+	truncation   TruncationStats
+	hasCachedHr  bool
+	lastHourUnix int64
+	lastDateStr  string
+	lastHourStr  string
 }
 
 type hourBucket struct {
@@ -60,20 +75,32 @@ func NewAggregatorWithLimits(from, to time.Time, limits AggregationLimits) *Aggr
 	}
 	return &Aggregator{
 		from: from, to: to, limits: limits,
-		hourly: make(map[string]*hourBucket), paths: make(map[string]*pathBucket),
-		ips: make(map[string]*ipBucket), anomalies: make(map[string]*Anomaly),
+		hourly: make(map[string]*hourBucket), paths: make(map[dateKey]*pathBucket),
+		ips: make(map[dateKey]*ipBucket), anomalies: make(map[anomalyKey]*Anomaly),
 		entries: make([]Entry, 0, min(limits.Entries, 1024)),
 	}
 }
 
+// To 返回当前聚合窗口的右开区间边界，用于防止扫描游标越过尚未计入统计的新日志。
+func (a *Aggregator) To() time.Time {
+	return a.to
+}
+
 func (a *Aggregator) Add(entry Entry) bool {
-	entry = NormalizeEntryStrings(entry)
 	ts, err := time.Parse(time.RFC3339, entry.TS)
-	if err != nil || ts.Before(a.from) || !ts.Before(a.to) {
+	if err != nil {
 		return false
 	}
-	date := ts.Format("2006-01-02")
-	hour := ts.Format("2006-01-02T15:00:00Z")
+	return a.AddParsed(entry, ts)
+}
+
+// AddParsed 接收已解析的时间戳，跳过扫描热路径中的二次 time.Parse。
+func (a *Aggregator) AddParsed(entry Entry, ts time.Time) bool {
+	if ts.IsZero() || ts.Before(a.from) || !ts.Before(a.to) {
+		return false
+	}
+	entry = NormalizeEntryStrings(entry)
+	date, hour := a.formatDateHour(ts)
 
 	if hb := a.hourBucket(hour); hb != nil {
 		hb.Requests++
@@ -117,6 +144,21 @@ func (a *Aggregator) Add(entry Entry) bool {
 	return true
 }
 
+func (a *Aggregator) formatDateHour(ts time.Time) (string, string) {
+	u := ts.UTC()
+	hourUnix := u.Unix() - int64(u.Minute()*60+u.Second())
+	if a.hasCachedHr && a.lastHourUnix == hourUnix {
+		return a.lastDateStr, a.lastHourStr
+	}
+	hourStr := u.Format("2006-01-02T15:00:00Z")
+	dateStr := hourStr[:10]
+	a.hasCachedHr = true
+	a.lastHourUnix = hourUnix
+	a.lastDateStr = dateStr
+	a.lastHourStr = hourStr
+	return dateStr, hourStr
+}
+
 func (a *Aggregator) Result() AgentScanResponse {
 	hourly := make([]HourlyPoint, 0, len(a.hourly))
 	for _, bucket := range a.hourly {
@@ -139,9 +181,14 @@ func (a *Aggregator) Result() AgentScanResponse {
 		return paths[i].Requests > paths[j].Requests
 	})
 	ips := make([]IPStat, 0, len(a.ips))
+	dailyUniqueIPs := make(map[string]int64)
 	for _, bucket := range a.ips {
 		bucket.UniquePaths = int64(len(bucket.paths))
 		ips = append(ips, bucket.IPStat)
+		dailyUniqueIPs[bucket.Date]++
+	}
+	if len(dailyUniqueIPs) == 0 {
+		dailyUniqueIPs = nil
 	}
 	sort.Slice(ips, func(i, j int) bool {
 		if ips[i].Requests == ips[j].Requests {
@@ -169,7 +216,7 @@ func (a *Aggregator) Result() AgentScanResponse {
 		return anomalies[i].Requests > anomalies[j].Requests
 	})
 	a.truncation.Truncated = a.truncation.PathsDropped+a.truncation.IPsDropped+a.truncation.HourlyDropped+a.truncation.AnomaliesDropped+a.truncation.EntriesDropped+a.truncation.UniqueValuesDropped > 0
-	return AgentScanResponse{Hourly: hourly, Paths: paths, IPs: ips, EntriesSample: a.entries, Anomalies: anomalies, Truncation: a.truncation}
+	return AgentScanResponse{DailyUniqueIPs: dailyUniqueIPs, Hourly: hourly, Paths: paths, IPs: ips, EntriesSample: a.entries, Anomalies: anomalies, Truncation: a.truncation}
 }
 
 func (a *Aggregator) admitDistinct() bool {
@@ -205,7 +252,7 @@ func (a *Aggregator) hourBucket(hour string) *hourBucket {
 }
 
 func (a *Aggregator) pathBucket(date, path, ts string) *pathBucket {
-	key := date + "\x00" + path
+	key := dateKey{date: date, value: path}
 	if bucket := a.paths[key]; bucket != nil {
 		return bucket
 	}
@@ -219,7 +266,7 @@ func (a *Aggregator) pathBucket(date, path, ts string) *pathBucket {
 }
 
 func (a *Aggregator) ipBucket(date, ip, ts string) *ipBucket {
-	key := date + "\x00" + ip
+	key := dateKey{date: date, value: ip}
 	if bucket := a.ips[key]; bucket != nil {
 		return bucket
 	}
@@ -247,7 +294,7 @@ func (a *Aggregator) collectAnomaly(date string, entry Entry) {
 	if kind == "" {
 		return
 	}
-	key := date + "\x00" + kind + "\x00" + target
+	key := anomalyKey{date: date, kind: kind, target: target}
 	item := a.anomalies[key]
 	if item == nil {
 		if len(a.anomalies) >= a.limits.Anomalies || !a.admitDistinct() {

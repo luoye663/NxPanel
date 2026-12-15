@@ -215,10 +215,20 @@ func InjectMarkerAfter(content []byte, afterName, newName string, newBody []byte
 	}
 
 	lineEnd := bytes.IndexByte(content[endIdx:], '\n')
-	insertAt := endIdx + lineEnd + 1
+	needsLeadingNewline := false
+	var insertAt int
+	if lineEnd < 0 {
+		insertAt = len(content)
+		needsLeadingNewline = true
+	} else {
+		insertAt = endIdx + lineEnd + 1
+	}
 
 	out := make([]byte, 0, len(content)+len(newBody)+2*len(newName)+48)
 	out = append(out, content[:insertAt]...)
+	if needsLeadingNewline {
+		out = append(out, '\n')
+	}
 	out = append(out, "\n    "+markerStart(newName)+"\n"...)
 	out = appendBody(out, newBody)
 	out = append(out, "    "+markerEnd(newName)+"\n"...)

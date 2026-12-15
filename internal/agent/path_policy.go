@@ -47,14 +47,47 @@ func DefaultAllowedRoots() []string {
 //  4. 用户追加路径：cfg.Agent.AllowedRoots（可选）
 func NewPathPolicyFromConfig(cfg *app.Config) *PathPolicy {
 	policy := NewPathPolicy(app.BuildAllowedPathRoots(cfg))
-	policy.protected = os.Getenv("NXPANEL_UPDATE_HOME")
+	policy.setProtected(os.Getenv("NXPANEL_UPDATE_HOME"))
 	return policy
+}
+
+type cachedRoot struct {
+	raw      string
+	resolved string // 非空表示构造时该目录已存在且已解析出真实路径，可直接复用
 }
 
 // PathPolicy 路径安全策略
 type PathPolicy struct {
-	roots     []string
-	protected string
+	roots           []string
+	cachedRoots     []cachedRoot
+	protected       string
+	protectedCached cachedRoot
+	moduleCached    [2]cachedRoot
+}
+
+func makeCachedRoot(raw string) cachedRoot {
+	if raw == "" {
+		return cachedRoot{}
+	}
+	cr := cachedRoot{raw: raw}
+	if filepath.IsAbs(raw) {
+		if realPath, err := filepath.EvalSymlinks(filepath.Clean(raw)); err == nil {
+			cr.resolved = filepath.Clean(realPath)
+		}
+	}
+	return cr
+}
+
+func (c cachedRoot) resolve() (string, error) {
+	if c.resolved != "" {
+		return c.resolved, nil
+	}
+	return security.ResolveAllowedRoot(c.raw)
+}
+
+func (p *PathPolicy) setProtected(dir string) {
+	p.protected = dir
+	p.protectedCached = makeCachedRoot(dir)
 }
 
 // Roots 返回当前生效的允许目录列表（只读副本）
@@ -66,7 +99,18 @@ func (p *PathPolicy) Roots() []string {
 
 // NewPathPolicy 创建路径安全策略
 func NewPathPolicy(roots []string) *PathPolicy {
-	return &PathPolicy{roots: roots}
+	cached := make([]cachedRoot, len(roots))
+	for i, root := range roots {
+		cached[i] = makeCachedRoot(root)
+	}
+	return &PathPolicy{
+		roots:       roots,
+		cachedRoots: cached,
+		moduleCached: [2]cachedRoot{
+			makeCachedRoot(moduleStateDir),
+			makeCachedRoot(moduleTestStateDir),
+		},
+	}
 }
 
 // NewDefaultPathPolicy 创建使用默认允许目录的策略
@@ -77,24 +121,62 @@ func NewDefaultPathPolicy() *PathPolicy {
 // Validate 检查路径是否在允许的目录内
 // 返回清理后的路径和错误
 func (p *PathPolicy) Validate(path string) (string, error) {
-	for _, protected := range []string{moduleStateDir, moduleTestStateDir} {
-		clean := filepath.Clean(path)
-		_, inside := security.CleanAbsWithin(path, []string{protected})
-		_, contains := security.CleanAbsWithin(protected, []string{clean})
-		if clean == "/" || clean == protected || strings.HasPrefix(clean, protected+"/") || strings.HasPrefix(protected, clean+"/") || inside == nil || contains == nil {
+	return p.validateWithExtraRoot(path, "")
+}
+
+// ValidateWithin 同时校验目标路径处于 extraRootReal（若非空）及白名单策略内，
+// 避免归档解压逐条构造临时 PathPolicy 重复执行 EvalSymlinks。
+func (p *PathPolicy) ValidateWithin(path, extraRootReal string) (string, error) {
+	return p.validateWithExtraRoot(path, extraRootReal)
+}
+
+func (p *PathPolicy) validateWithExtraRoot(path, extraRootReal string) (string, error) {
+	// 先做一次基础校验和真实路径解析，避免对同一目标路径重复执行 7 次 EvalSymlinks。
+	clean := filepath.Clean(path)
+	resolvedClean, realPath, resolveErr := security.ResolvePath(path)
+
+	for _, mod := range p.moduleCached {
+		protected := mod.raw
+		if clean == "/" || clean == protected || strings.HasPrefix(clean, protected+"/") || strings.HasPrefix(protected, clean+"/") {
 			return "", errors.New("模块系统目录不允许通过文件管理访问")
+		}
+		if resolveErr == nil {
+			if modReal, err := mod.resolve(); err == nil {
+				if security.IsWithinRealRoot(realPath, modReal) || security.IsWithinRealRoot(modReal, realPath) {
+					return "", errors.New("模块系统目录不允许通过文件管理访问")
+				}
+			}
 		}
 	}
 	if p.protected != "" {
-		clean := filepath.Clean(path)
-		ancestor := clean == "/" || strings.HasPrefix(p.protected, clean+"/")
-		_, inside := security.CleanAbsWithin(path, []string{p.protected})
-		_, contains := security.CleanAbsWithin(p.protected, []string{clean})
-		if ancestor || inside == nil || contains == nil {
+		protected := p.protected
+		if clean == "/" || clean == protected || strings.HasPrefix(clean, protected+"/") || strings.HasPrefix(protected, clean+"/") {
 			return "", errors.New("更新程序目录不允许通过文件管理访问")
 		}
+		if resolveErr == nil {
+			if protReal, err := p.protectedCached.resolve(); err == nil {
+				if security.IsWithinRealRoot(realPath, protReal) || security.IsWithinRealRoot(protReal, realPath) {
+					return "", errors.New("更新程序目录不允许通过文件管理访问")
+				}
+			}
+		}
 	}
-	return security.CleanAbsWithin(path, p.roots)
+	if resolveErr != nil {
+		return "", resolveErr
+	}
+	if extraRootReal != "" && !security.IsWithinRealRoot(realPath, extraRootReal) {
+		return "", errors.New("路径不在允许的目录范围内")
+	}
+	for _, root := range p.cachedRoots {
+		rootReal, err := root.resolve()
+		if err != nil {
+			continue
+		}
+		if security.IsWithinRealRoot(realPath, rootReal) {
+			return resolvedClean, nil
+		}
+	}
+	return "", errors.New("路径不在允许的目录范围内")
 }
 
 // ValidateSymlinkTarget 检查符号链接目标是否安全

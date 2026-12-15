@@ -29,6 +29,9 @@ func (s *Server) setupRoutes() {
 
 	s.router.Route("/api/v1/{gateSecret}", func(r chi.Router) {
 		r.Use(middleware.GateSecretValidator(s.GateSecretToken))
+		r.Use(middleware.Authenticate(s.authSvc))
+		r.Use(middleware.CSRFProtect())
+		r.Use(s.guardUpdateWrites)
 		// Setup（无需认证，有独立限流）
 		r.With(middleware.LoginRateLimitMiddleware(s.setupLimiter)).Post("/setup/admin", s.handleSetupAdmin)
 
@@ -310,16 +313,52 @@ func (s *Server) setupStaticFiles() {
 	var indexOnce sync.Once
 	var indexHTML []byte
 	var indexErr error
-	loadIndex := func() ([]byte, error) {
+	var injectedMu sync.RWMutex
+	var cachedLoginPath string
+	var cachedInjected []byte
+	loadInjectedIndex := func(loginPath string) ([]byte, error) {
 		indexOnce.Do(func() {
 			indexHTML, indexErr = fs.ReadFile(webFiles, "index.html")
 		})
-		return indexHTML, indexErr
+		if indexErr != nil {
+			return nil, indexErr
+		}
+		injectedMu.RLock()
+		if cachedInjected != nil && cachedLoginPath == loginPath {
+			out := cachedInjected
+			injectedMu.RUnlock()
+			return out, nil
+		}
+		injectedMu.RUnlock()
+
+		encodedPath, _ := json.Marshal(loginPath)
+		script := []byte(`<script>window.__NX_GATE_PATH__=` + string(encodedPath) + `;</script>`)
+		out := indexHTML
+		if idx := bytes.Index(indexHTML, []byte("</head>")); idx >= 0 {
+			out = make([]byte, 0, len(indexHTML)+len(script))
+			out = append(out, indexHTML[:idx]...)
+			out = append(out, script...)
+			out = append(out, indexHTML[idx:]...)
+		}
+		injectedMu.Lock()
+		cachedLoginPath = loginPath
+		cachedInjected = out
+		injectedMu.Unlock()
+		return out, nil
 	}
 
 	s.router.Handle("/assets/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		fileServer.ServeHTTP(w, r)
+	}))
+
+	authSPA := middleware.Authenticate(s.authSvc)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if middleware.GetSession(r.Context()) == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		serveInjectedIndex(w, loadInjectedIndex, s.CurrentLoginPath())
 	}))
 
 	s.router.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -336,31 +375,22 @@ func (s *Server) setupStaticFiles() {
 			return
 		}
 
-		if middleware.GetSession(r.Context()) == nil && path != s.CurrentLoginPath() {
-			http.NotFound(w, r)
+		if path == s.CurrentLoginPath() {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			serveInjectedIndex(w, loadInjectedIndex, s.CurrentLoginPath())
 			return
 		}
 
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		serveInjectedIndex(w, loadIndex, s.CurrentLoginPath())
+		authSPA.ServeHTTP(w, r)
 	})
 }
 
-func serveInjectedIndex(w http.ResponseWriter, loadIndex func() ([]byte, error), loginPath string) {
-	indexHTML, err := loadIndex()
+func serveInjectedIndex(w http.ResponseWriter, loadInjected func(string) ([]byte, error), loginPath string) {
+	// 只在返回 SPA 时注入隐藏入口，匿名未命中路径不会拿到该值。
+	out, err := loadInjected(loginPath)
 	if err != nil {
 		http.Error(w, "index.html not found", http.StatusInternalServerError)
 		return
-	}
-	// 只在返回 SPA 时注入隐藏入口，匿名未命中路径不会拿到该值。
-	encodedPath, _ := json.Marshal(loginPath)
-	script := []byte(`<script>window.__NX_GATE_PATH__=` + string(encodedPath) + `;</script>`)
-	out := indexHTML
-	if idx := bytes.Index(indexHTML, []byte("</head>")); idx >= 0 {
-		out = make([]byte, 0, len(indexHTML)+len(script))
-		out = append(out, indexHTML[:idx]...)
-		out = append(out, script...)
-		out = append(out, indexHTML[idx:]...)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

@@ -16,6 +16,7 @@ import (
 
 const (
 	DefaultSessionDuration   = 24 * time.Hour
+	SessionTouchInterval     = time.Minute
 	SessionUserAgentMaxBytes = 512
 	SessionIPMaxBytes        = 64
 )
@@ -144,7 +145,8 @@ func (s *SessionService) ValidateSession(sessionID, currentIP, currentUA string)
 	if err != nil {
 		return nil, fmt.Errorf("解析 session 过期时间失败: %w", err)
 	}
-	if time.Now().UTC().After(expiresAt) {
+	now := time.Now().UTC()
+	if now.After(expiresAt) {
 		_ = s.sessionRepo.Delete(sessionID)
 		return nil, nil
 	}
@@ -159,7 +161,10 @@ func (s *SessionService) ValidateSession(sessionID, currentIP, currentUA string)
 		return nil, ErrSessionMismatch
 	}
 
-	_ = s.sessionRepo.TouchLastSeen(sessionID)
+	lastSeen, parseErr := time.Parse(time.RFC3339, session.LastSeenAt)
+	if parseErr != nil || now.Sub(lastSeen) >= SessionTouchInterval {
+		_ = s.sessionRepo.TouchLastSeenIfOlderThan(sessionID, now, now.Add(-SessionTouchInterval))
+	}
 
 	return session, nil
 }

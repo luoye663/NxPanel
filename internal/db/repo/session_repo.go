@@ -63,6 +63,20 @@ func (r *SessionRepo) TouchLastSeen(id string) error {
 	return nil
 }
 
+// TouchLastSeenIfOlderThan 仅当会话 last_seen_at 不晚于阈值时更新，减少高频读请求写库放大。
+func (r *SessionRepo) TouchLastSeenIfOlderThan(id string, now, threshold time.Time) error {
+	nowStr := now.UTC().Format(time.RFC3339)
+	thresholdStr := threshold.UTC().Format(time.RFC3339)
+	_, err := r.db.Exec(
+		"UPDATE sessions SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at <= ?)",
+		nowStr, id, thresholdStr,
+	)
+	if err != nil {
+		return fmt.Errorf("条件更新 session last_seen_at 失败: %w", err)
+	}
+	return nil
+}
+
 // Delete 删除会话（登出）
 func (r *SessionRepo) Delete(id string) error {
 	_, err := r.db.Exec("DELETE FROM sessions WHERE id = ?", id)

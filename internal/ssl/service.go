@@ -312,7 +312,11 @@ func (svc *Service) rollbackSSL(siteID string, previous *repo.SiteSSL) {
 // syncToStore 将已使用的证书记录同步到证书夹
 // 如果相同 SHA256 的证书已存在于证书夹，则跳过
 func (svc *Service) syncToStore(inspectResp *SSLInspectResult, certPath, keyPath, primaryDomain string) {
-	existing, _ := svc.certRepo.GetBySHA256(inspectResp.CertSHA256)
+	existing, err := svc.certRepo.GetBySHA256(inspectResp.CertSHA256)
+	if err != nil {
+		slog.Warn("查询证书夹已有证书失败，跳过同步", "domain", primaryDomain, "error", err)
+		return
+	}
 	if existing != nil {
 		return
 	}

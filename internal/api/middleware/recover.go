@@ -24,6 +24,9 @@ func Recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
+				if err == http.ErrAbortHandler {
+					panic(err)
+				}
 				// 从 context 获取 request_id（由 RequestID 中间件注入）
 				rid := GetRequestID(r.Context())
 

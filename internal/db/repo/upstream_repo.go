@@ -171,13 +171,20 @@ func (r *UpstreamRepo) RecordApplied(ctx context.Context, operationID, appliedHa
 		return err
 	}
 	defer tx.Rollback()
-	for _, b := range backups {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO backups (
+	if len(backups) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO backups (
 			id, operation_id, file_path, backup_path, original_sha256, backup_sha256,
-			file_existed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			b.ID, operationID, b.FilePath, b.BackupPath, b.OriginalSHA256,
-			b.BackupSHA256, boolToInt(b.FileExisted), appliedAt); err != nil {
-			return fmt.Errorf("record upstream backup: %w", err)
+			file_existed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare upstream backup statement: %w", err)
+		}
+		defer stmt.Close()
+		for _, b := range backups {
+			if _, err := stmt.ExecContext(ctx,
+				b.ID, operationID, b.FilePath, b.BackupPath, b.OriginalSHA256,
+				b.BackupSHA256, boolToInt(b.FileExisted), appliedAt); err != nil {
+				return fmt.Errorf("record upstream backup: %w", err)
+			}
 		}
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE nginx_upstream_applied_state
@@ -192,10 +199,18 @@ func (r *UpstreamRepo) RecordApplied(ctx context.Context, operationID, appliedHa
 }
 
 func insertUpstreamServers(ctx context.Context, tx *sql.Tx, u *NginxUpstream) error {
+	if len(u.Servers) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO nginx_upstream_servers
+		(id, upstream_id, address, weight, max_fails, fail_timeout_seconds, backup, down,
+		 sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("prepare upstream server statement: %w", err)
+	}
+	defer stmt.Close()
 	for _, s := range u.Servers {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO nginx_upstream_servers
-			(id, upstream_id, address, weight, max_fails, fail_timeout_seconds, backup, down,
-			 sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		if _, err := stmt.ExecContext(ctx,
 			s.ID, u.ID, s.Address, s.Weight, s.MaxFails, s.FailTimeoutSeconds,
 			boolToInt(s.Backup), boolToInt(s.Down), s.SortOrder, s.CreatedAt, s.UpdatedAt); err != nil {
 			return fmt.Errorf("create upstream server: %w", err)

@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/luoye663/nxpanel/internal/nginxpatch"
 )
@@ -44,10 +45,15 @@ type FileChange struct {
 
 // BackupRecord 记录一次文件备份
 type BackupRecord struct {
-	FilePath   string `json:"file_path"`    // 原始文件路径
-	BackupPath string `json:"backup_path"`  // 备份文件路径
-	Existed    bool   `json:"file_existed"` // 原始文件是否存在
-	Perm       uint32 `json:"perm"`         // 原始文件权限
+	FilePath   string `json:"file_path"`             // 原始文件路径
+	BackupPath string `json:"backup_path"`           // 备份文件路径
+	Existed    bool   `json:"file_existed"`          // 原始文件是否存在
+	Perm       uint32 `json:"perm"`                  // 原始文件权限
+	IsSymlink  bool   `json:"is_symlink,omitempty"`  // 原始路径是否为符号链接
+	LinkTarget string `json:"link_target,omitempty"` // 符号链接原始目标
+	HasOwner   bool   `json:"has_owner,omitempty"`   // 是否记录了原始属主
+	UID        int    `json:"uid,omitempty"`         // 原始文件 UID
+	GID        int    `json:"gid,omitempty"`         // 原始文件 GID
 }
 
 // Transaction 表示一个文件事务
@@ -155,17 +161,33 @@ func (tx *Transaction) backup(ctx context.Context, path string) error {
 		Existed:    true,
 	}
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
 		b.Existed = false
 		tx.Backups = append(tx.Backups, b)
 		return nil
 	}
-
-	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("获取文件信息失败 %s: %w", path, err)
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		if err != nil {
+			return fmt.Errorf("读取符号链接失败 %s: %w", path, err)
+		}
+		b.IsSymlink = true
+		b.LinkTarget = target
+		b.BackupPath = ""
+		tx.Backups = append(tx.Backups, b)
+		slog.Info("符号链接已备份", "path", path, "target", target)
+		return nil
+	}
 	b.Perm = uint32(info.Mode().Perm())
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		b.HasOwner = true
+		b.UID = int(st.Uid)
+		b.GID = int(st.Gid)
+	}
 
 	source, err := os.Open(path)
 	if err != nil {
@@ -352,12 +374,28 @@ func (tx *Transaction) applyOne(ch FileChange) error {
 			return fmt.Errorf("创建父目录失败 %s: %w", dir, err)
 		}
 		perm := os.FileMode(0644)
+		var hasOwner bool
+		var uid, gid int
+		if info, err := os.Lstat(ch.Path); err == nil && info.Mode().IsRegular() {
+			if ch.Perm == 0 {
+				perm = info.Mode().Perm()
+			}
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				hasOwner = true
+				uid = int(st.Uid)
+				gid = int(st.Gid)
+			}
+		}
 		if ch.Perm > 0 {
 			perm = os.FileMode(ch.Perm)
-		} else if info, err := os.Stat(ch.Path); err == nil && info.Mode().IsRegular() {
-			perm = info.Mode().Perm()
 		}
-		return writeFileAtomic(ch.Path, ch.Content, perm)
+		if err := writeFileAtomic(ch.Path, ch.Content, perm); err != nil {
+			return err
+		}
+		if hasOwner {
+			_ = os.Chown(ch.Path, uid, gid)
+		}
+		return nil
 
 	case "remove":
 		err := os.Remove(ch.Path)
@@ -418,6 +456,18 @@ func (tx *Transaction) Rollback(ctx context.Context) error {
 			}
 			continue
 		}
+		if b.IsSymlink {
+			if err := os.Remove(b.FilePath); err != nil && !os.IsNotExist(err) {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("回滚移除目标失败 %s: %w", b.FilePath, err))
+				continue
+			}
+			if err := os.Symlink(b.LinkTarget, b.FilePath); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("恢复符号链接失败 %s -> %s: %w", b.FilePath, b.LinkTarget, err))
+				continue
+			}
+			slog.Info("符号链接已恢复", "path", b.FilePath, "target", b.LinkTarget)
+			continue
+		}
 
 		// 从备份恢复
 		source, err := os.Open(b.BackupPath)
@@ -436,6 +486,9 @@ func (tx *Transaction) Rollback(ctx context.Context) error {
 			slog.Error("恢复文件失败", "path", b.FilePath, "error", err)
 			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("恢复文件失败 %s: %w", b.FilePath, err))
 			continue
+		}
+		if b.HasOwner {
+			_ = os.Chown(b.FilePath, b.UID, b.GID)
 		}
 		slog.Info("文件已恢复", "path", b.FilePath, "from", b.BackupPath)
 	}

@@ -4,13 +4,17 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 )
 
 type contextKeyRealIP string
 
-const RealIPKey contextKeyRealIP = "real_ip"
+const (
+	RealIPKey           contextKeyRealIP = "real_ip"
+	fromTrustedProxyKey contextKeyRealIP = "from_trusted_proxy"
+)
 
 func GetRealIP(ctx context.Context) string {
 	if v, ok := ctx.Value(RealIPKey).(string); ok {
@@ -22,7 +26,7 @@ func GetRealIP(ctx context.Context) string {
 type trustedProxyState struct {
 	mu          sync.RWMutex
 	hasExplicit bool
-	nets        []*net.IPNet
+	prefixes    []netip.Prefix
 }
 
 var globalTrustedState trustedProxyState
@@ -32,69 +36,108 @@ func TrustedRealIP(trustedProxies []string) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := extractIPFromRequest(r)
+			ip, trusted := extractIPAndTrustFromRequest(r)
 			ctx := context.WithValue(r.Context(), RealIPKey, ip)
+			ctx = context.WithValue(ctx, fromTrustedProxyKey, trusted)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
 func extractIPFromRequest(r *http.Request) string {
-	remoteIP, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if remoteIP == "" {
-		remoteIP = r.RemoteAddr
-	}
+	ip, _ := extractIPAndTrustFromRequest(r)
+	return ip
+}
+
+func extractIPAndTrustFromRequest(r *http.Request) (string, bool) {
+	remoteIP := stripHostPort(r.RemoteAddr)
 
 	globalTrustedState.mu.RLock()
 	hasExplicit := globalTrustedState.hasExplicit
-	nets := globalTrustedState.nets
+	prefixes := globalTrustedState.prefixes
 	globalTrustedState.mu.RUnlock()
 
-	if hasExplicit && isTrusted(remoteIP, nets) {
-		if ip := extractClientIPFromXFF(r.Header.Get("X-Forwarded-For"), nets); ip != "" {
-			return ip
-		}
-		if ip := parseHeaderIP(r.Header.Get("X-Real-IP")); ip != "" {
-			return ip
-		}
+	if !hasExplicit {
+		return remoteIP, false
+	}
+	remoteAddr, ok := parseNetipAddr(remoteIP)
+	if !ok || !isTrustedAddr(remoteAddr, prefixes) {
+		return remoteIP, false
 	}
 
-	return remoteIP
-}
-
-func extractClientIPFromXFF(xff string, trustedNets []*net.IPNet) string {
-	parts := strings.Split(xff, ",")
-	var firstValid string
-	for i := len(parts) - 1; i >= 0; i-- {
-		ip := parseHeaderIP(parts[i])
-		if ip == "" {
-			continue
-		}
-		firstValid = ip
-		// XFF 从左到右表示“客户端 -> 代理链”。从右往左跳过可信代理，遇到的第一个非可信 IP 才是客户端地址。
-		if !isTrusted(ip, trustedNets) {
-			return ip
-		}
+	if ip := extractClientIPFromXFF(r.Header.Get("X-Forwarded-For"), prefixes); ip != "" {
+		return ip, true
 	}
-	// 当整条代理链都在可信列表内时，使用最左侧合法 IP，避免把最后一级代理误记为客户端。
-	return firstValid
+	if addr, ok := parseNetipAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ok {
+		return addr.String(), true
+	}
+
+	return remoteIP, true
 }
 
-func parseHeaderIP(value string) string {
-	ip := net.ParseIP(strings.TrimSpace(value))
-	if ip == nil {
+func extractClientIPFromXFF(xff string, trustedPrefixes []netip.Prefix) string {
+	if xff == "" {
 		return ""
 	}
-	return ip.String()
+	var firstValid netip.Addr
+	rest := xff
+	for {
+		var part string
+		if idx := strings.LastIndexByte(rest, ','); idx >= 0 {
+			part = rest[idx+1:]
+			rest = rest[:idx]
+		} else {
+			part = rest
+			rest = ""
+		}
+		if addr, ok := parseNetipAddr(strings.TrimSpace(part)); ok {
+			firstValid = addr
+			// XFF 从左到右表示“客户端 -> 代理链”。从右往左跳过可信代理，遇到的第一个非可信 IP 才是客户端地址。
+			if !isTrustedAddr(addr, trustedPrefixes) {
+				return addr.String()
+			}
+		}
+		if rest == "" {
+			break
+		}
+	}
+	if firstValid.IsValid() {
+		// 当整条代理链都在可信列表内时，使用最左侧合法 IP，避免把最后一级代理误记为客户端。
+		return firstValid.String()
+	}
+	return ""
 }
 
-func isTrusted(ipStr string, trustedNets []*net.IPNet) bool {
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
+func stripHostPort(addr string) string {
+	if addr == "" {
+		return ""
+	}
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return ap.Addr().Unmap().String()
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+		return host
+	}
+	return addr
+}
+
+func parseNetipAddr(value string) (netip.Addr, bool) {
+	if value == "" {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isTrustedAddr(addr netip.Addr, trustedPrefixes []netip.Prefix) bool {
+	if !addr.IsValid() {
 		return false
 	}
-	for _, n := range trustedNets {
-		if n.Contains(ip) {
+	for _, p := range trustedPrefixes {
+		if p.Contains(addr) {
 			return true
 		}
 	}
@@ -102,10 +145,26 @@ func isTrusted(ipStr string, trustedNets []*net.IPNet) bool {
 }
 
 func SetTrustedNets(nets []*net.IPNet) {
+	prefixes := make([]netip.Prefix, 0, len(nets))
+	for _, n := range nets {
+		if n == nil {
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(n.IP)
+		if !ok {
+			continue
+		}
+		addr = addr.Unmap()
+		ones, bits := n.Mask.Size()
+		if bits == 128 && addr.Is4() && ones >= 96 {
+			ones -= 96
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr, ones).Masked())
+	}
 	globalTrustedState.mu.Lock()
 	defer globalTrustedState.mu.Unlock()
-	globalTrustedState.nets = nets
-	globalTrustedState.hasExplicit = len(nets) > 0
+	globalTrustedState.prefixes = prefixes
+	globalTrustedState.hasExplicit = len(prefixes) > 0
 }
 
 func ReloadTrustedProxies(proxies []string) {
@@ -115,37 +174,48 @@ func ReloadTrustedProxies(proxies []string) {
 }
 
 func reloadTrustedProxiesLocked(proxies []string) {
-	nets := make([]*net.IPNet, 0, len(proxies))
+	prefixes := make([]netip.Prefix, 0, len(proxies))
 	for _, cidr := range proxies {
-		_, ipNet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			if ip := net.ParseIP(cidr); ip != nil {
-				if ip.To4() != nil {
-					_, ipNet, _ = net.ParseCIDR(cidr + "/32")
-				} else {
-					_, ipNet, _ = net.ParseCIDR(cidr + "/128")
-				}
-			}
+		cidr = strings.TrimSpace(cidr)
+		if cidr == "" {
+			continue
 		}
-		if ipNet != nil {
-			nets = append(nets, ipNet)
+		if p, err := netip.ParsePrefix(cidr); err == nil {
+			prefixes = append(prefixes, netip.PrefixFrom(p.Addr().Unmap(), adjustedPrefixBits(p)).Masked())
+			continue
+		}
+		if addr, err := netip.ParseAddr(cidr); err == nil {
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
 		}
 	}
-	globalTrustedState.nets = nets
-	globalTrustedState.hasExplicit = len(nets) > 0
+	globalTrustedState.prefixes = prefixes
+	globalTrustedState.hasExplicit = len(prefixes) > 0
+}
+
+func adjustedPrefixBits(p netip.Prefix) int {
+	addr := p.Addr()
+	bits := p.Bits()
+	if addr.Is4In6() && bits >= 96 {
+		return bits - 96
+	}
+	return bits
 }
 
 func IsFromTrustedProxy(r *http.Request) bool {
+	if v, ok := r.Context().Value(fromTrustedProxyKey).(bool); ok {
+		return v
+	}
 	globalTrustedState.mu.RLock()
-	nets := globalTrustedState.nets
+	prefixes := globalTrustedState.prefixes
 	globalTrustedState.mu.RUnlock()
 
-	if len(nets) == 0 {
+	if len(prefixes) == 0 {
 		return false
 	}
-	remoteIP, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if remoteIP == "" {
-		remoteIP = r.RemoteAddr
+	addr, ok := parseNetipAddr(stripHostPort(r.RemoteAddr))
+	if !ok {
+		return false
 	}
-	return isTrusted(remoteIP, nets)
+	return isTrustedAddr(addr, prefixes)
 }

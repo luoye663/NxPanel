@@ -50,6 +50,24 @@ func (r *Repo) GetCursor(ctx context.Context, siteID, logPath string) (Cursor, e
 	return cursor, err
 }
 
+func (r *Repo) ListCursors(ctx context.Context, siteID string) (map[string]Cursor, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT log_path, inode, offset, file_size FROM access_analysis_cursors WHERE site_id = ?`, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cursors := make(map[string]Cursor)
+	for rows.Next() {
+		var logPath string
+		var cursor Cursor
+		if err := rows.Scan(&logPath, &cursor.Inode, &cursor.Offset, &cursor.FileSize); err != nil {
+			return nil, err
+		}
+		cursors[logPath] = cursor
+	}
+	return cursors, rows.Err()
+}
+
 func (r *Repo) CreateJob(ctx context.Context, job *Job) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO access_analysis_jobs (id, site_id, trigger, range_start, range_end, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, job.ID, job.SiteID, job.Trigger, job.RangeStart, job.RangeEnd, job.Status, job.CreatedAt)
 	return err
@@ -114,7 +132,7 @@ func (r *Repo) SaveScanResult(ctx context.Context, siteID, logPath, jobID string
 		return err
 	}
 	r.afterStage("hourly")
-	if err := saveDaily(ctx, tx, siteID, result.Hourly); err != nil {
+	if err := saveDaily(ctx, tx, siteID, result.Hourly, result.DailyUniqueIPs); err != nil {
 		return err
 	}
 	r.afterStage("daily")
@@ -149,8 +167,21 @@ func (r *Repo) SaveScanResult(ctx context.Context, siteID, logPath, jobID string
 		return fmt.Errorf("访问分析任务 %s 不再处于 running 状态", jobID)
 	}
 	// Cursor advancement is deliberately the final statement in the atomic scan commit.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO access_analysis_cursors (site_id, log_path, inode, offset, file_size, last_scan_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(site_id, log_path) DO UPDATE SET inode = excluded.inode, offset = excluded.offset, file_size = excluded.file_size, last_scan_at = excluded.last_scan_at, updated_at = excluded.updated_at`, siteID, logPath, cursor.Inode, cursor.Offset, cursor.FileSize, now, now); err != nil {
+	cursorStmt, err := tx.PrepareContext(ctx, `INSERT INTO access_analysis_cursors (site_id, log_path, inode, offset, file_size, last_scan_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(site_id, log_path) DO UPDATE SET inode = excluded.inode, offset = excluded.offset, file_size = excluded.file_size, last_scan_at = excluded.last_scan_at, updated_at = excluded.updated_at`)
+	if err != nil {
 		return err
+	}
+	defer cursorStmt.Close()
+	if _, err := cursorStmt.ExecContext(ctx, siteID, logPath, cursor.Inode, cursor.Offset, cursor.FileSize, now, now); err != nil {
+		return err
+	}
+	for rotPath, rotCursor := range result.RotatedCursors {
+		if rotPath == "" || rotPath == logPath {
+			continue
+		}
+		if _, err := cursorStmt.ExecContext(ctx, siteID, rotPath, rotCursor.Inode, rotCursor.Offset, rotCursor.FileSize, now, now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -263,6 +294,80 @@ func (r *Repo) Entries(ctx context.Context, siteID string, q Query) (*Page[Entry
 	return &Page[Entry]{Items: items, Page: q.Page, PageSize: q.PageSize, Total: total}, rows.Err()
 }
 
+// StreamPaths 使用单游标顺序流式读取路径聚合，避免导出场景重复 COUNT(*) 与二次方 OFFSET 扫描。
+func (r *Repo) StreamPaths(ctx context.Context, siteID string, q Query, limit int, fn func(PathStat) error) error {
+	where, args := dateWhere(siteID, q)
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT date, path, requests, unique_ips, status_2xx, status_3xx, status_4xx, status_5xx, bytes, last_seen_at FROM access_analysis_paths `+where+` ORDER BY `+sortSQL(q.Sort, map[string]string{"requests": "requests", "bytes": "bytes", "last_seen_at": "last_seen_at"}, "requests")+` DESC, date ASC, path ASC LIMIT ?`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var item PathStat
+		if err := rows.Scan(&item.Date, &item.Path, &item.Requests, &item.UniqueIPs, &item.Status2xx, &item.Status3xx, &item.Status4xx, &item.Status5xx, &item.Bytes, &item.LastSeenAt); err != nil {
+			return err
+		}
+		if err := fn(item); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// StreamIPs 使用单游标顺序流式读取 IP 聚合。
+func (r *Repo) StreamIPs(ctx context.Context, siteID string, q Query, limit int, fn func(IPStat) error) error {
+	where, args := dateWhere(siteID, q)
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT date, ip, requests, unique_paths, error_requests, bytes, first_seen_at, last_seen_at, COALESCE(sample_user_agent, '') FROM access_analysis_ips `+where+` ORDER BY `+sortSQL(q.Sort, map[string]string{"requests": "requests", "bytes": "bytes", "error_requests": "error_requests", "last_seen_at": "last_seen_at"}, "requests")+` DESC, date ASC, ip ASC LIMIT ?`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var item IPStat
+		if err := rows.Scan(&item.Date, &item.IP, &item.Requests, &item.UniquePaths, &item.ErrorRequests, &item.Bytes, &item.FirstSeenAt, &item.LastSeenAt, &item.SampleUserAgent); err != nil {
+			return err
+		}
+		if err := fn(item); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// StreamEntries 使用单游标顺序流式读取访问明细。
+func (r *Repo) StreamEntries(ctx context.Context, siteID string, q Query, limit int, fn func(Entry) error) error {
+	where, args := entryWhere(siteID, q)
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, ts, ip, COALESCE(method, ''), path, COALESCE(raw_path, ''), status, bytes, COALESCE(referer, ''), COALESCE(user_agent, ''), is_anomaly, COALESCE(anomaly_reason, '') FROM access_analysis_entries `+where+` ORDER BY `+sortSQL(q.Sort, map[string]string{"ts": "ts", "status": "status", "bytes": "bytes"}, "ts")+` DESC, id DESC LIMIT ?`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var item Entry
+		var isAnomaly int
+		if err := rows.Scan(&item.ID, &item.TS, &item.IP, &item.Method, &item.Path, &item.RawPath, &item.Status, &item.Bytes, &item.Referer, &item.UserAgent, &isAnomaly, &item.AnomalyReason); err != nil {
+			return err
+		}
+		item.IsAnomaly = isAnomaly == 1
+		if err := fn(item); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func (r *Repo) Anomalies(ctx context.Context, siteID string, q Query) ([]Anomaly, error) {
 	where, args := dateWhere(siteID, q)
 	rows, err := r.db.QueryContext(ctx, `SELECT id, date, kind, target, requests, severity, reason, first_seen_at, last_seen_at FROM access_analysis_anomalies `+where+` ORDER BY requests DESC LIMIT 200`, args...)
@@ -325,10 +430,13 @@ func (r *Repo) EnabledSettings(ctx context.Context) ([]Settings, error) {
 func (r *Repo) CleanupSite(ctx context.Context, siteID string, settings *Settings) error {
 	retentionDays := settings.RetentionDays
 	cutoffDate := time.Now().UTC().AddDate(0, 0, -retentionDays).Format("2006-01-02")
-	for _, stmt := range []string{`DELETE FROM access_analysis_daily WHERE site_id = ? AND date < ?`, `DELETE FROM access_analysis_hourly WHERE site_id = ? AND substr(hour, 1, 10) < ?`, `DELETE FROM access_analysis_paths WHERE site_id = ? AND date < ?`, `DELETE FROM access_analysis_ips WHERE site_id = ? AND date < ?`, `DELETE FROM access_analysis_anomalies WHERE site_id = ? AND date < ?`} {
+	for _, stmt := range []string{`DELETE FROM access_analysis_daily WHERE site_id = ? AND date < ?`, `DELETE FROM access_analysis_paths WHERE site_id = ? AND date < ?`, `DELETE FROM access_analysis_ips WHERE site_id = ? AND date < ?`, `DELETE FROM access_analysis_anomalies WHERE site_id = ? AND date < ?`} {
 		if _, err := r.db.ExecContext(ctx, stmt, siteID, cutoffDate); err != nil {
 			return err
 		}
+	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM access_analysis_hourly WHERE site_id = ? AND hour < ?`, siteID, cutoffDate+"T00:00:00Z"); err != nil {
+		return err
 	}
 	entriesCutoffTS := time.Now().UTC().AddDate(0, 0, -settings.EntriesRetentionDays).Format(time.RFC3339)
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM access_analysis_entries WHERE site_id = ? AND ts < ?`, siteID, entriesCutoffTS); err != nil {
@@ -399,7 +507,7 @@ func saveHourly(ctx context.Context, tx *sql.Tx, siteID string, items []HourlyPo
 	}
 	return nil
 }
-func saveDaily(ctx context.Context, tx *sql.Tx, siteID string, items []HourlyPoint) error {
+func saveDaily(ctx context.Context, tx *sql.Tx, siteID string, items []HourlyPoint, dailyUniqueIPs map[string]int64) error {
 	daily := map[string]Summary{}
 	for _, item := range items {
 		if err := validateHour(item.Hour); err != nil {
@@ -408,11 +516,22 @@ func saveDaily(ctx context.Context, tx *sql.Tx, siteID string, items []HourlyPoi
 		date := item.Hour[:10]
 		s := daily[date]
 		s.TodayRequests += item.Requests
-		s.UniqueIPs += item.UniqueIPs
+		if dailyUniqueIPs == nil {
+			// 兼容旧版未返回 daily_unique_ips 的 Agent，取小时最大值作为保守下界而非重复相加。
+			if item.UniqueIPs > s.UniqueIPs {
+				s.UniqueIPs = item.UniqueIPs
+			}
+		}
 		s.Status4xx += item.Status4xx
 		s.Status5xx += item.Status5xx
 		s.Bytes += item.Bytes
 		daily[date] = s
+	}
+	for date, uniqueIPs := range dailyUniqueIPs {
+		if s, ok := daily[date]; ok {
+			s.UniqueIPs = uniqueIPs
+			daily[date] = s
+		}
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO access_analysis_daily (site_id, date, requests, unique_ips, status_4xx, status_5xx, bytes) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(site_id, date) DO UPDATE SET requests = requests + excluded.requests, unique_ips = MAX(unique_ips, excluded.unique_ips), status_4xx = status_4xx + excluded.status_4xx, status_5xx = status_5xx + excluded.status_5xx, bytes = bytes + excluded.bytes`)
 	if err != nil {
@@ -455,28 +574,58 @@ func saveIPs(ctx context.Context, tx *sql.Tx, siteID string, items []IPStat) err
 	return nil
 }
 func saveEntries(ctx context.Context, tx *sql.Tx, siteID string, items []Entry) error {
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO access_analysis_entries (site_id, ts, ip, method, path, raw_path, status, bytes, referer, user_agent, is_anomaly, anomaly_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
+	if len(items) == 0 {
+		return nil
 	}
-	defer stmt.Close()
-	for _, item := range items {
-		item = NormalizeEntryStrings(item)
-		if _, err := stmt.ExecContext(ctx, siteID, item.TS, item.IP, item.Method, item.Path, item.RawPath, item.Status, item.Bytes, item.Referer, item.UserAgent, boolToInt(item.IsAnomaly), item.AnomalyReason); err != nil {
+	const batchSize = 200
+	const prefix = `INSERT INTO access_analysis_entries (site_id, ts, ip, method, path, raw_path, status, bytes, referer, user_agent, is_anomaly, anomaly_reason) VALUES `
+	const rowPlaceholder = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	args := make([]any, 0, min(len(items), batchSize)*12)
+	var b strings.Builder
+	for start := 0; start < len(items); start += batchSize {
+		end := min(start+batchSize, len(items))
+		chunk := items[start:end]
+		b.Reset()
+		b.WriteString(prefix)
+		args = args[:0]
+		for i, item := range chunk {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(rowPlaceholder)
+			item = NormalizeEntryStrings(item)
+			args = append(args, siteID, item.TS, item.IP, item.Method, item.Path, item.RawPath, item.Status, item.Bytes, item.Referer, item.UserAgent, boolToInt(item.IsAnomaly), item.AnomalyReason)
+		}
+		if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 func saveAnomalies(ctx context.Context, tx *sql.Tx, siteID string, items []Anomaly) error {
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO access_analysis_anomalies (site_id, date, kind, target, requests, severity, reason, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
+	if len(items) == 0 {
+		return nil
 	}
-	defer stmt.Close()
-	for _, item := range items {
-		item = normalizeAnomaly(item)
-		if _, err := stmt.ExecContext(ctx, siteID, item.Date, item.Kind, item.Target, item.Requests, item.Severity, item.Reason, item.FirstSeenAt, item.LastSeenAt); err != nil {
+	const batchSize = 250
+	const prefix = `INSERT INTO access_analysis_anomalies (site_id, date, kind, target, requests, severity, reason, first_seen_at, last_seen_at) VALUES `
+	const rowPlaceholder = `(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	args := make([]any, 0, min(len(items), batchSize)*9)
+	var b strings.Builder
+	for start := 0; start < len(items); start += batchSize {
+		end := min(start+batchSize, len(items))
+		chunk := items[start:end]
+		b.Reset()
+		b.WriteString(prefix)
+		args = args[:0]
+		for i, item := range chunk {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(rowPlaceholder)
+			item = normalizeAnomaly(item)
+			args = append(args, siteID, item.Date, item.Kind, item.Target, item.Requests, item.Severity, item.Reason, item.FirstSeenAt, item.LastSeenAt)
+		}
+		if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
 			return err
 		}
 	}
@@ -501,12 +650,20 @@ func dateWhere(siteID string, q Query) (string, []any) {
 	where := "WHERE site_id = ?"
 	args := []any{siteID}
 	if q.From != "" {
+		fromDate := q.From
+		if len(fromDate) > 10 {
+			fromDate = fromDate[:10]
+		}
 		where += " AND date >= ?"
-		args = append(args, q.From[:10])
+		args = append(args, fromDate)
 	}
 	if q.To != "" {
+		toDate := q.To
+		if len(toDate) > 10 {
+			toDate = toDate[:10]
+		}
 		where += " AND date <= ?"
-		args = append(args, q.To[:10])
+		args = append(args, toDate)
 	}
 	return where, args
 }

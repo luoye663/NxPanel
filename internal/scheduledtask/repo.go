@@ -293,6 +293,17 @@ func (r *Repo) BeginRunVersion(ctx context.Context, taskID, trigger, runnerID st
 		CreatedAt: now,
 	}
 
+	var prevRunStatus string
+	var prevRunAttempt int
+	var prevRunTaskVersion int
+	var beforeClaimVersion int
+	if trigger == TriggerSchedule {
+		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(r.status, ''), COALESCE(r.attempt, 0), COALESCE(r.task_version, 0), t.version
+			FROM scheduled_tasks t
+			LEFT JOIN scheduled_task_runs r ON r.id = t.last_run_id
+			WHERE t.id = ?`, taskID).Scan(&prevRunStatus, &prevRunAttempt, &prevRunTaskVersion, &beforeClaimVersion)
+	}
+
 	whereScheduleDue := ""
 	args := []any{runnerID, now.Unix(), formatTime(now), run.ID, formatTime(now), taskID, formatTime(now)}
 	if trigger == TriggerSchedule {
@@ -329,6 +340,13 @@ func (r *Repo) BeginRunVersion(ctx context.Context, taskID, trigger, runnerID st
 	}
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("抢占计划任务锁失败 id=%s: %w", taskID, err)
+	}
+	if trigger == TriggerSchedule && task.MaxRetries > 0 &&
+		(prevRunStatus == RunStatusFailed || prevRunStatus == RunStatusTimeout) &&
+		prevRunAttempt >= 1 && prevRunAttempt <= task.MaxRetries &&
+		prevRunTaskVersion+1 == beforeClaimVersion {
+		run.Attempt = prevRunAttempt + 1
+		run.Trigger = TriggerRetry
 	}
 	run.TaskID = task.ID
 	run.TaskType = task.Type

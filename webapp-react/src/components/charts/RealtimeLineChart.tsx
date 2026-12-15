@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { useMemo, useState, type MouseEvent } from 'react'
 import { Box, Group, Text } from '@mantine/core'
 
 export interface RealtimePoint {
@@ -24,27 +24,39 @@ const PADDING_RIGHT = 16
 const PADDING_BOTTOM = 32
 const PADDING_LEFT = 76
 const DEFAULT_WINDOW_SECONDS = 180
+const timeFormatter = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
-export function RealtimeLineChart({ points, labelA, labelB, unit, windowSeconds = DEFAULT_WINDOW_SECONDS, maxPoints, now = Date.now() }: RealtimeLineChartProps) {
+export function RealtimeLineChart({ points, labelA, labelB, unit, windowSeconds = DEFAULT_WINDOW_SECONDS, maxPoints, now }: RealtimeLineChartProps) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
-  const values = points.flatMap((point) => [point.a, point.b])
-  const maxValue = Math.max(1, ...values) * 1.15
-  const displayUnit = resolveDisplayUnit(maxValue, unit)
-  const windowMs = Math.max(1, windowSeconds) * 1000
-  const current = points.length > 0 ? points[points.length - 1] : undefined
-  const latestTs = Math.max(normalizeTimestamp(now), current ? normalizeTimestamp(current.ts) : 0)
-  const pathA = buildPath(points, 'a', maxValue, latestTs, windowMs)
-  const pathB = buildPath(points, 'b', maxValue, latestTs, windowMs)
+  const effectiveNow = now ?? (points.length > 0 ? points[points.length - 1].ts : 0)
+  const chartData = useMemo(() => {
+    let peak = 1
+    for (let i = 0; i < points.length; i += 1) {
+      const point = points[i]
+      if (point.a > peak) peak = point.a
+      if (point.b > peak) peak = point.b
+    }
+    const maxValue = peak * 1.15
+    const displayUnit = resolveDisplayUnit(maxValue, unit)
+    const windowMs = Math.max(1, windowSeconds) * 1000
+    const current = points.length > 0 ? points[points.length - 1] : undefined
+    const latestTs = Math.max(normalizeTimestamp(effectiveNow || Date.now()), current ? normalizeTimestamp(current.ts) : 0)
+    const pathA = buildPath(points, 'a', maxValue, latestTs, windowMs)
+    const pathB = buildPath(points, 'b', maxValue, latestTs, windowMs)
+    const currentX = current ? xForTimestamp(current.ts, latestTs, windowMs) : 0
+    const currentYA = current ? yForValue(current.a, maxValue) : 0
+    const currentYB = current ? yForValue(current.b, maxValue) : 0
+    const xLabels = buildXLabels(latestTs, windowMs)
+    const yLabels = buildYLabels(maxValue, displayUnit)
+    const footerText = maxPoints && points.length < maxPoints ? `采集中 ${points.length}/${maxPoints} 个点` : `最近 ${formatDuration(windowMs)}`
+    return { maxValue, displayUnit, windowMs, current, latestTs, pathA, pathB, currentX, currentYA, currentYB, xLabels, yLabels, footerText }
+  }, [points, unit, windowSeconds, maxPoints, effectiveNow])
+
+  const { maxValue, displayUnit, windowMs, current, latestTs, pathA, pathB, currentX, currentYA, currentYB, xLabels, yLabels, footerText } = chartData
   const hovered = hoverIndex === null ? null : points[hoverIndex]
-  const currentX = current ? xForTimestamp(current.ts, latestTs, windowMs) : 0
-  const currentYA = current ? yForValue(current.a, maxValue) : 0
-  const currentYB = current ? yForValue(current.b, maxValue) : 0
   const hoverX = hovered ? xForTimestamp(hovered.ts, latestTs, windowMs) : 0
   const hoverYA = hovered ? yForValue(hovered.a, maxValue) : 0
   const hoverYB = hovered ? yForValue(hovered.b, maxValue) : 0
-  const xLabels = buildXLabels(latestTs, windowMs)
-  const yLabels = buildYLabels(maxValue, displayUnit)
-  const footerText = maxPoints && points.length < maxPoints ? `采集中 ${points.length}/${maxPoints} 个点` : `最近 ${formatDuration(windowMs)}`
 
   function handleMouseMove(event: MouseEvent<SVGSVGElement>) {
     if (points.length === 0) return
@@ -141,8 +153,7 @@ function buildYLabels(maxValue: number, unit: string) {
 }
 
 function formatTime(ts: number): string {
-  const date = new Date(normalizeTimestamp(ts))
-  return date.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return timeFormatter.format(normalizeTimestamp(ts))
 }
 
 function normalizeTimestamp(ts: number): number {

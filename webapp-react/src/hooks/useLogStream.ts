@@ -3,10 +3,16 @@ import { withGatePrefix } from '@/api/gate'
 
 const limit = 1000
 
+export interface LogLineItem {
+  id: number
+  text: string
+}
+
 export function useLogStream(path: string) {
   const [activePath, setActivePath] = useState<string | null>(null)
-  const [streamLines, setStreamLines] = useState<string[]>([])
-  const pending = useRef<string[]>([])
+  const [streamLines, setStreamLines] = useState<LogLineItem[]>([])
+  const pending = useRef<LogLineItem[]>([])
+  const nextId = useRef(1)
   const streaming = activePath === path
 
   function clear() {
@@ -31,8 +37,15 @@ export function useLogStream(path: string) {
     }
     // 同一帧的事件只更新一次。后台页面可能暂停动画帧，等待队列也必须有界。
     function onLine(event: MessageEvent<string>) {
-      const { line } = JSON.parse(event.data) as { line: string }
-      pending.current.push(line)
+      let line: unknown
+      try {
+        const parsed = JSON.parse(event.data) as { line?: unknown }
+        line = parsed?.line
+      } catch {
+        return
+      }
+      if (typeof line !== 'string') return
+      pending.current.push({ id: nextId.current++, text: line })
       if (pending.current.length >= limit * 2) pending.current = pending.current.slice(-limit)
       frame ??= requestAnimationFrame(flush)
     }

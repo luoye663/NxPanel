@@ -209,7 +209,12 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusForbidden, "路径不允许: "+err.Error())
 		return
 	}
-	lines, matched, truncated, maxBytes, err := searchLogFileWithLineLimit(req.Path, req.Keyword, req.MaxLines, req.MaxBytes, req.CaseSensitive, s.logLineMaxBytes())
+	if isGzipLogPath(req.Path) {
+		writeAgentError(w, http.StatusBadRequest, "压缩日志文件（.gz）暂不支持在线搜索，请下载后查看")
+		return
+	}
+	req.MaxBytes = s.clampReadBytes(req.MaxBytes, 8*1024*1024)
+	lines, matched, truncated, maxBytes, err := searchLogFileWithContext(r.Context(), req.Path, req.Keyword, req.MaxLines, req.MaxBytes, req.CaseSensitive, s.logLineMaxBytes())
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "搜索日志失败: "+err.Error())
 		return
@@ -240,6 +245,10 @@ func (s *Server) handleRotatedLogTail(w http.ResponseWriter, r *http.Request) {
 	path, err := resolveRotatedLogPath(req.BasePath, req.Name, s.getPolicy())
 	if err != nil {
 		writeAgentError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if isGzipLogPath(path) {
+		writeAgentError(w, http.StatusBadRequest, "压缩日志文件（.gz）暂不支持在线预览，请下载后查看")
 		return
 	}
 	req.MaxBytes = s.clampReadBytes(req.MaxBytes, 4*1024*1024)
@@ -353,6 +362,10 @@ func tailFileWithLineLimit(path string, maxLines int, maxBytes int64, maxLineByt
 }
 
 func searchLogFileWithLineLimit(path, keyword string, maxLines int, maxBytes int64, caseSensitive bool, maxLineBytes int) ([]string, int, bool, int64, error) {
+	return searchLogFileWithContext(context.Background(), path, keyword, maxLines, maxBytes, caseSensitive, maxLineBytes)
+}
+
+func searchLogFileWithContext(ctx context.Context, path, keyword string, maxLines int, maxBytes int64, caseSensitive bool, maxLineBytes int) ([]string, int, bool, int64, error) {
 	maxLines = logLineCount(maxLines)
 	if maxBytes <= 0 {
 		maxBytes = 8 << 20
@@ -378,6 +391,9 @@ func searchLogFileWithLineLimit(path, keyword string, maxLines int, maxBytes int
 	result := make([]string, 0, maxLines)
 	var lower []byte
 	for {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, 0, false, maxBytes, ctxErr
+		}
 		// 额外读取一个字节容纳换行符，超长行只在原有可见前缀中匹配。
 		line, _, _, err := readBoundedLine(reader, maxLineBytes+1)
 		if err != nil && err != io.EOF {
@@ -387,11 +403,12 @@ func searchLogFileWithLineLimit(path, keyword string, maxLines int, maxBytes int
 		truncated = truncated || len(raw) > maxLineBytes
 		match := raw[:min(len(raw), maxLineBytes)]
 		if !caseSensitive {
-			// 常见 ASCII 日志复用搜索缓冲区，非 ASCII 保留标准库的 Unicode 转换语义。
+			// 常见 ASCII 日志复用搜索缓冲区，非 ASCII 使用独立转换避免覆写复用切片容量。
 			lower = lower[:0]
+			nonASCII := false
 			for i, ch := range match {
 				if ch >= 128 {
-					lower = bytes.ToLower(match)
+					nonASCII = true
 					break
 				}
 				if ch >= 'A' && ch <= 'Z' {
@@ -401,7 +418,9 @@ func searchLogFileWithLineLimit(path, keyword string, maxLines int, maxBytes int
 					lower[i] = ch + 'a' - 'A'
 				}
 			}
-			if len(lower) > 0 {
+			if nonASCII {
+				match = bytes.ToLower(match)
+			} else if len(lower) > 0 {
 				match = lower
 			}
 		}

@@ -472,6 +472,17 @@ func (s *Service) Prepare(version string, updater *update.Client) error {
 
 func (s *Service) prepare(job candidate, updater *update.Client) {
 	defer s.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("面板更新后台准备协程发生 panic", "version", job.version, "panic", r)
+			s.mu.Lock()
+			if s.download != nil && s.download.Stage != DownloadFailed && s.download.Stage != AwaitingRestart {
+				s.download.Error = "更新准备发生内部异常，请查看服务日志后重试。"
+				s.download.publish(DownloadFailed)
+			}
+			s.mu.Unlock()
+		}
+	}()
 	ctx, cancel := context.WithTimeout(s.root, 15*time.Minute)
 	defer cancel()
 	err := s.downloadPackage(ctx, job, updater)

@@ -278,9 +278,9 @@ func parseLogRotateSize(value string) (int64, error) {
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("min_size 格式无效，例如: 0, 100M, 1G")
 	}
-	size := n * multiplier
-	if size > 10*1024*1024*1024 {
+	const maxLogRotateSizeBytes = int64(10 * 1024 * 1024 * 1024)
+	if n > maxLogRotateSizeBytes/multiplier {
 		return 0, fmt.Errorf("min_size 不能超过 10G")
 	}
-	return size, nil
+	return n * multiplier, nil
 }

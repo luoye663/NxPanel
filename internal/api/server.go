@@ -387,9 +387,6 @@ func (s *Server) setupMiddleware() {
 	s.router.Use(middleware.MaxBodySizeExcept(2*1024*1024, "/api/v1/files/upload", "/files/upload", "/geoip/database"))
 	s.router.Use(middleware.Recoverer)
 	s.router.Use(chiMiddleware.Logger)
-	s.router.Use(middleware.Authenticate(s.authSvc))
-	s.router.Use(middleware.CSRFProtect())
-	s.router.Use(s.guardUpdateWrites)
 }
 
 type sslAgentAdapter struct {

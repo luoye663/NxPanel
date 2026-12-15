@@ -3,7 +3,6 @@ package accessanalysis
 import (
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -24,6 +23,7 @@ const (
 	MaxScanAnomalies      = 10000
 	MaxScanEntries        = 100000
 	MaxScanParseErrors    = 20
+	MaxScanRotatedCursors = 64
 )
 
 type AggregationLimits struct {
@@ -73,23 +73,66 @@ func normalizeAnomaly(item Anomaly) Anomaly {
 	return item
 }
 
+func parseASCII2(s string, off int) (int, bool) {
+	a, b := s[off]-'0', s[off+1]-'0'
+	if a > 9 || b > 9 {
+		return 0, false
+	}
+	return int(a)*10 + int(b), true
+}
+
+func parseASCII4(s string, off int) (int, bool) {
+	hi, ok1 := parseASCII2(s, off)
+	lo, ok2 := parseASCII2(s, off+2)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	return hi*100 + lo, true
+}
+
+func daysInMonth(year, month int) int {
+	switch month {
+	case 1, 3, 5, 7, 8, 10, 12:
+		return 31
+	case 4, 6, 9, 11:
+		return 30
+	case 2:
+		if (year%4 == 0 && year%100 != 0) || year%400 == 0 {
+			return 29
+		}
+		return 28
+	default:
+		return 0
+	}
+}
+
 func validateDate(value string) error {
-	if len(value) != MaxDateBytes {
+	if len(value) != MaxDateBytes || value[4] != '-' || value[7] != '-' {
 		return fmt.Errorf("日期必须是 YYYY-MM-DD 格式")
 	}
-	parsed, err := time.Parse("2006-01-02", value)
-	if err != nil || parsed.Format("2006-01-02") != value {
+	year, okY := parseASCII4(value, 0)
+	month, okM := parseASCII2(value, 5)
+	day, okD := parseASCII2(value, 8)
+	if !okY || !okM || !okD || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) {
 		return fmt.Errorf("日期必须是有效的 YYYY-MM-DD")
 	}
 	return nil
 }
 
 func validateTimestamp(value string) error {
-	if len(value) == 0 || len(value) > MaxTimestampBytes {
-		return fmt.Errorf("时间戳长度无效")
+	if len(value) != MaxTimestampBytes {
+		return fmt.Errorf("时间戳必须是 UTC RFC3339 格式")
 	}
-	parsed, err := time.Parse(time.RFC3339, value)
-	if err != nil || parsed.UTC().Format(time.RFC3339) != value {
+	if value[4] != '-' || value[7] != '-' || value[10] != 'T' || value[13] != ':' || value[16] != ':' || value[19] != 'Z' {
+		return fmt.Errorf("时间戳必须是 UTC RFC3339 格式")
+	}
+	if err := validateDate(value[:10]); err != nil {
+		return fmt.Errorf("时间戳必须是 UTC RFC3339 格式")
+	}
+	hour, okH := parseASCII2(value, 11)
+	minute, okMin := parseASCII2(value, 14)
+	second, okS := parseASCII2(value, 17)
+	if !okH || !okMin || !okS || hour > 23 || minute > 59 || second > 59 {
 		return fmt.Errorf("时间戳必须是 UTC RFC3339 格式")
 	}
 	return nil
@@ -99,8 +142,7 @@ func validateHour(value string) error {
 	if err := validateTimestamp(value); err != nil {
 		return err
 	}
-	parsed, _ := time.Parse(time.RFC3339, value)
-	if parsed.Minute() != 0 || parsed.Second() != 0 || parsed.Nanosecond() != 0 {
+	if value[14] != '0' || value[15] != '0' || value[17] != '0' || value[18] != '0' {
 		return fmt.Errorf("小时聚合时间必须对齐整点")
 	}
 	return nil
@@ -153,6 +195,14 @@ func validateScanResultMetadata(result *AgentScanResponse) error {
 			return fmt.Errorf("无效异常最后时间: %w", err)
 		}
 	}
+	for date, count := range result.DailyUniqueIPs {
+		if err := validateDate(date); err != nil {
+			return fmt.Errorf("无效日独立 IP 日期 %q: %w", date, err)
+		}
+		if count < 0 {
+			return fmt.Errorf("日独立 IP 计数不能为负数")
+		}
+	}
 	return nil
 }
 
@@ -184,6 +234,12 @@ func validateScanResultBounds(result *AgentScanResponse, settings *Settings) err
 	}
 	if len(result.ParseErrors) > MaxScanParseErrors {
 		return fmt.Errorf("解析错误数量超过上限 %d", MaxScanParseErrors)
+	}
+	if len(result.DailyUniqueIPs) > MaxScanHourlyResults {
+		return fmt.Errorf("日独立 IP 汇总数量超过上限 %d", MaxScanHourlyResults)
+	}
+	if len(result.RotatedCursors) > MaxScanRotatedCursors {
+		return fmt.Errorf("切割日志游标数量超过上限 %d", MaxScanRotatedCursors)
 	}
 	for _, parseError := range result.ParseErrors {
 		if len(parseError) > MaxAnomalyReasonBytes || !utf8.ValidString(parseError) {

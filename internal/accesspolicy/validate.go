@@ -22,6 +22,7 @@ type preparedCondition struct {
 	Condition
 	networks []netip.Prefix
 	patterns []string
+	regexes  []*regexp.Regexp
 }
 
 func Validate(p Policy) error { return validatePolicy(p, nil, nil) }
@@ -190,6 +191,17 @@ func (c *preparedCondition) prepare(names []string, active bool, expanded *int) 
 			return fmt.Errorf("展开后的 Referer 条件值过多")
 		}
 		c.Values = refs
+		c.regexes = make([]*regexp.Regexp, len(c.patterns))
+		for i, pat := range c.patterns {
+			if refs[i] == "blocked" || pat == "" {
+				continue
+			}
+			re, err := regexp.Compile("(?i)" + pat)
+			if err != nil {
+				return fmt.Errorf("编译 Referer 规则失败: %w", err)
+			}
+			c.regexes[i] = re
+		}
 	}
 	return nil
 }
