@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/app"
-	"github.com/luoye663/nxpanel/internal/systemmetrics"
 )
 
 func (s *Server) handleSystemMetricsStream(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +21,8 @@ func (s *Server) handleSystemMetricsStream(w http.ResponseWriter, r *http.Reques
 	defer resp.Close()
 
 	// scope 用于按需下发：常驻仪表盘只拿轻量数据，打开弹窗时才订阅详情数据。
-	ch, unsub := s.metricsSvc.Subscribe(r.Context(), r.URL.Query().Get("scope"))
+	// 相同 scope 的客户端复用服务端单次 JSON 序列化后的 SSE 帧，降低广播 GC 开销。
+	ch, unsub := s.metricsSvc.SubscribeFrames(r.Context(), r.URL.Query().Get("scope"))
 	defer unsub()
 
 	heartbeatInterval := app.ParseDurationOrDefault(s.cfg.API.SSEHeartbeat, 15*time.Second)
@@ -31,16 +31,11 @@ func (s *Server) handleSystemMetricsStream(w http.ResponseWriter, r *http.Reques
 
 	for {
 		select {
-		case snapshot, ok := <-ch:
+		case frame, ok := <-ch:
 			if !ok {
 				return
 			}
-			data, err := systemmetrics.MarshalSnapshot(snapshot)
-			if err != nil {
-				slog.Debug("序列化系统指标失败", "error", err)
-				continue
-			}
-			if resp.WriteFrame(sseDataFrame(string(data))) != nil {
+			if resp.WriteFrame(frame) != nil {
 				return
 			}
 		case <-heartbeat.C:

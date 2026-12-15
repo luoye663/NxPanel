@@ -5,7 +5,7 @@ package app
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -14,11 +14,20 @@ import (
 // 例如：site_18a3b2f_xxxxxx
 func NewID(prefix string) string {
 	ts := time.Now().Unix()
-	b := make([]byte, 4)
-	if _, err := rand.Read(b); err != nil {
+	var rnd [4]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
 		panic("crypto/rand.Read failed: " + err.Error())
 	}
-	return fmt.Sprintf("%s_%x_%s", prefix, ts, hex.EncodeToString(b))
+	var stack [64]byte
+	buf := stack[:0]
+	buf = append(buf, prefix...)
+	buf = append(buf, '_')
+	buf = strconv.AppendInt(buf, ts, 16)
+	buf = append(buf, '_')
+	var hexRnd [8]byte
+	hex.Encode(hexRnd[:], rnd[:])
+	buf = append(buf, hexRnd[:]...)
+	return string(buf)
 }
 
 // NewRequestID 生成请求 ID
@@ -38,17 +47,19 @@ func NewOperationID() string {
 
 // NewSessionID 生成会话 ID（更长的随机数）
 func NewSessionID() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic("crypto/rand.Read failed: " + err.Error())
-	}
-	return hex.EncodeToString(b)
+	return newRandomHex32()
 }
 
 func NewCSRFToken() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	return newRandomHex32()
+}
+
+func newRandomHex32() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
 		panic("crypto/rand.Read failed: " + err.Error())
 	}
-	return hex.EncodeToString(b)
+	var out [64]byte
+	hex.Encode(out[:], b[:])
+	return string(out[:])
 }

@@ -218,6 +218,10 @@ func (p *extractionPass) file(ctx context.Context, target string, mode os.FileMo
 
 func extractZipWithLimits(ctx context.Context, policy *PathPolicy, archivePath, destDir string, limits archiveLimits) error {
 	return extractArchive(archivePath, destDir, limits, func(pass *extractionPass, b *archiveBudget) error {
+		destReal, err := resolveArchiveDestRoot(destDir)
+		if err != nil {
+			return fmt.Errorf("解析解压目录失败: %w", err)
+		}
 		r, err := zip.OpenReader(archivePath)
 		if err != nil {
 			return fmt.Errorf("打开压缩包失败: %w", err)
@@ -247,7 +251,7 @@ func extractZipWithLimits(ctx context.Context, policy *PathPolicy, archivePath, 
 					return err
 				}
 			}
-			target, err := safeExtractTarget(policy, destDir, entry.Name)
+			target, err := safeExtractTargetWithDestReal(policy, destDir, destReal, entry.Name)
 			if err != nil {
 				return err
 			}
@@ -290,6 +294,10 @@ func (r *countingReader) Read(p []byte) (int, error) {
 
 func extractTarWithLimits(ctx context.Context, policy *PathPolicy, archivePath, destDir string, gzipped bool, limits archiveLimits) error {
 	return extractArchive(archivePath, destDir, limits, func(pass *extractionPass, b *archiveBudget) error {
+		destReal, err := resolveArchiveDestRoot(destDir)
+		if err != nil {
+			return fmt.Errorf("解析解压目录失败: %w", err)
+		}
 		file, err := os.Open(archivePath)
 		if err != nil {
 			return fmt.Errorf("打开压缩包失败: %w", err)
@@ -325,7 +333,7 @@ func extractTarWithLimits(ctx context.Context, policy *PathPolicy, archivePath, 
 			if err := b.checkEntry(header.Name, header.Size); err != nil {
 				return err
 			}
-			target, err := safeExtractTarget(policy, destDir, header.Name)
+			target, err := safeExtractTargetWithDestReal(policy, destDir, destReal, header.Name)
 			if err != nil {
 				return err
 			}

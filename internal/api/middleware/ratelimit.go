@@ -13,9 +13,12 @@ type failRecord struct {
 	windowStart time.Time
 }
 
+const defaultLoginRateLimitMaxEntries = 8192
+
 type LoginRateLimiter struct {
 	maxFailures int
 	window      time.Duration
+	maxEntries  int
 	mu          sync.Mutex
 	store       map[string]*failRecord
 	cancel      context.CancelFunc
@@ -32,6 +35,7 @@ func NewLoginRateLimiterWithContext(parent context.Context, maxFailures int, win
 	limiter := &LoginRateLimiter{
 		maxFailures: maxFailures,
 		window:      window,
+		maxEntries:  defaultLoginRateLimitMaxEntries,
 		store:       make(map[string]*failRecord),
 		cancel:      cancel,
 	}
@@ -78,14 +82,41 @@ func (l *LoginRateLimiter) RecordFail(ip string) {
 	now := time.Now()
 	rec, ok := l.store[ip]
 	if !ok {
+		maxEntries := l.maxEntries
+		if maxEntries <= 0 {
+			maxEntries = defaultLoginRateLimitMaxEntries
+		}
+		if len(l.store) >= maxEntries {
+			l.evictLocked(now)
+		}
 		l.store[ip] = &failRecord{count: 1, windowStart: now}
 		return
 	}
 	if now.Sub(rec.windowStart) >= l.window {
-		l.store[ip] = &failRecord{count: 1, windowStart: now}
+		rec.count = 1
+		rec.windowStart = now
 		return
 	}
 	rec.count++
+}
+
+func (l *LoginRateLimiter) evictLocked(now time.Time) {
+	var oldestKey string
+	var oldest time.Time
+	evictedExpired := false
+	for k, rec := range l.store {
+		if now.Sub(rec.windowStart) >= l.window {
+			delete(l.store, k)
+			evictedExpired = true
+			continue
+		}
+		if oldestKey == "" || rec.windowStart.Before(oldest) {
+			oldestKey, oldest = k, rec.windowStart
+		}
+	}
+	if !evictedExpired && oldestKey != "" {
+		delete(l.store, oldestKey)
+	}
 }
 
 func (l *LoginRateLimiter) CheckAndRecord(ip string) bool {

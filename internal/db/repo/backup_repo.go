@@ -36,12 +36,17 @@ func (r *BackupRepo) CreateMany(ctx context.Context, backups []*Backup) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339)
-	for _, b := range backups {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO backups (
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO backups (
 			id, operation_id, file_path, backup_path,
 			original_sha256, backup_sha256, file_existed, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("准备备份写入语句失败: %w", err)
+	}
+	defer stmt.Close()
+	for _, b := range backups {
+		if _, err := stmt.ExecContext(ctx,
 			b.ID, b.OperationID, b.FilePath, b.BackupPath,
 			b.OriginalSHA256, b.BackupSHA256, boolToInt(b.FileExisted),
 			now,

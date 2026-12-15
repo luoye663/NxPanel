@@ -129,13 +129,15 @@ func (s *scanner) block(l *lexer, path, scope string, includeDepth, blockDepth i
 	if blockDepth > 64 {
 		return fmt.Errorf("配置块嵌套超过 64 层")
 	}
+	skipMode := scope == "skip"
 	var words []string
+	wordCount := 0
 	wordBytes := 0
 	statementLine := 1
 	for {
-		token, delim, err := l.next()
+		token, tokenLen, delim, err := l.next(skipMode)
 		if err == io.EOF {
-			if nested || len(words) > 0 {
+			if nested || wordCount > 0 {
 				return fmt.Errorf("配置块或指令未结束")
 			}
 			return nil
@@ -144,27 +146,31 @@ func (s *scanner) block(l *lexer, path, scope string, includeDepth, blockDepth i
 			return err
 		}
 		if delim == 0 {
-			if len(words) == 0 {
+			if wordCount == 0 {
 				statementLine = l.tokenLine
 			}
-			wordBytes += len(token)
-			if wordBytes > maxToken || len(words) >= 4096 {
+			wordCount++
+			wordBytes += tokenLen
+			if wordBytes > maxToken || wordCount >= 4096 {
 				return fmt.Errorf("配置指令过长")
 			}
-			words = append(words, token)
+			if !skipMode {
+				words = append(words, token)
+			}
 			continue
 		}
 		if delim == '}' {
-			if !nested || len(words) > 0 {
+			if !nested || wordCount > 0 {
 				return fmt.Errorf("意外的配置块结束")
 			}
 			return nil
 		}
-		if len(words) == 0 {
+		if wordCount == 0 {
 			return fmt.Errorf("配置缺少指令名称")
 		}
-		name := words[0]
-		if scope != "skip" {
+		name := ""
+		if !skipMode {
+			name = words[0]
 			s.statements++
 			if s.statements > MaxStatements {
 				return fmt.Errorf("配置指令总数超过检查上限")
@@ -210,7 +216,8 @@ func (s *scanner) block(l *lexer, path, scope string, includeDepth, blockDepth i
 				}
 			}
 		}
-		words = nil
+		words = words[:0]
+		wordCount = 0
 		wordBytes = 0
 		if delim == '{' {
 			child := "skip"
@@ -249,20 +256,20 @@ func (l *lexer) unreadByte() {
 	}
 }
 
-func (l *lexer) next() (string, byte, error) {
+func (l *lexer) next(skip bool) (string, int, byte, error) {
 	for {
 		c, err := l.readByte()
 		if err != nil {
-			return "", 0, err
+			return "", 0, 0, err
 		}
-		if strings.ContainsRune(" \t\r\n", rune(c)) {
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			continue
 		}
 		if c == '#' {
 			for {
 				c, err = l.readByte()
 				if err != nil {
-					return "", 0, err
+					return "", 0, 0, err
 				}
 				if c == '\n' {
 					break
@@ -272,68 +279,90 @@ func (l *lexer) next() (string, byte, error) {
 		}
 		l.tokenLine = l.line
 		if c == ';' || c == '{' || c == '}' {
-			return "", c, nil
+			return "", 0, c, nil
 		}
 		l.unreadByte()
 		break
 	}
 	var word strings.Builder
+	wordLen := 0
 	var quote byte
 	for {
 		c, err := l.readByte()
 		if err == io.EOF {
 			if quote != 0 {
-				return "", 0, fmt.Errorf("配置字符串未结束")
+				return "", 0, 0, fmt.Errorf("配置字符串未结束")
 			}
 			break
 		}
 		if err != nil {
-			return "", 0, err
+			return "", 0, 0, err
 		}
 		if c == '\\' {
 			c, err = l.readByte()
 			if err != nil {
-				return "", 0, fmt.Errorf("配置转义未结束: %w", err)
+				return "", 0, 0, fmt.Errorf("配置转义未结束: %w", err)
 			}
-			word.WriteByte(c)
+			wordLen++
+			if !skip {
+				word.WriteByte(c)
+			}
 		} else if quote != 0 {
 			if c == quote {
 				quote = 0
 			} else {
-				word.WriteByte(c)
+				wordLen++
+				if !skip {
+					word.WriteByte(c)
+				}
 			}
 		} else if c == '\'' || c == '"' {
 			quote = c
 		} else if c == '$' {
-			word.WriteByte(c)
+			wordLen++
+			if !skip {
+				word.WriteByte(c)
+			}
 			next, _ := l.r.Peek(1)
 			if len(next) == 1 && next[0] == '{' {
 				for {
 					c, err = l.readByte()
 					if err != nil {
-						return "", 0, fmt.Errorf("变量引用未结束: %w", err)
+						return "", 0, 0, fmt.Errorf("变量引用未结束: %w", err)
 					}
-					word.WriteByte(c)
-					if word.Len() > maxToken {
-						return "", 0, fmt.Errorf("配置 token 过长")
+					wordLen++
+					if !skip {
+						word.WriteByte(c)
+					}
+					if wordLen > maxToken {
+						return "", 0, 0, fmt.Errorf("配置 token 过长")
 					}
 					if c == '}' {
 						break
 					}
 				}
 			}
-		} else if strings.ContainsRune(" \t\r\n;{}", rune(c)) {
+		} else if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';' || c == '{' || c == '}' {
 			l.unreadByte()
 			break
 		} else {
-			word.WriteByte(c)
+			wordLen++
+			if !skip {
+				word.WriteByte(c)
+			}
 		}
-		if word.Len() > maxToken {
-			return "", 0, fmt.Errorf("配置 token 过长")
+		if wordLen > maxToken {
+			return "", 0, 0, fmt.Errorf("配置 token 过长")
 		}
 	}
-	if word.Len() == 0 {
-		return "\x00empty", 0, nil
+	if wordLen == 0 {
+		if skip {
+			return "", len("\x00empty"), 0, nil
+		}
+		return "\x00empty", len("\x00empty"), 0, nil
 	}
-	return word.String(), 0, nil
+	if skip {
+		return "", wordLen, 0, nil
+	}
+	return word.String(), wordLen, 0, nil
 }

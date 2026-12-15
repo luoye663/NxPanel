@@ -5,7 +5,6 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
-	"regexp"
 	"strings"
 )
 
@@ -102,8 +101,8 @@ func matches(c preparedCondition, ip netip.Addr, country, uri, referer string) b
 			if v == "blocked" {
 				lower := strings.ToLower(referer)
 				hit = referer != "" && !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")
-			} else {
-				hit = regexp.MustCompile("(?i)" + c.patterns[i]).MatchString(referer)
+			} else if i < len(c.regexes) && c.regexes[i] != nil {
+				hit = c.regexes[i].MatchString(referer)
 			}
 		}
 		if hit {

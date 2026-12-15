@@ -240,7 +240,7 @@ func scanAccessLogFile(ctx context.Context, path string, parser *accessanalysis.
 			}
 			continue
 		}
-		entry, parseErr := parser.ParseLine(string(line))
+		entry, ts, parseErr := parser.ParseLineBytes(line)
 		if parseErr != nil {
 			skipped++
 			if len(parseErrors) < 20 {
@@ -248,20 +248,18 @@ func scanAccessLogFile(ctx context.Context, path string, parser *accessanalysis.
 			}
 			continue
 		}
-		if !windowEnd.IsZero() {
-			if ts, tsErr := time.Parse(time.RFC3339, entry.TS); tsErr == nil && !ts.Before(windowEnd) {
-				// 遇到扫描窗口之后的更新日志行时冻结游标在该行之前，避免历史范围扫描吞掉后续未统计的日志。
-				if !cursorFrozen {
-					cursorFrozen = true
-					frozenOffset = startOffset + lineStart
-				}
-				if err != nil {
-					break
-				}
-				continue
+		if !windowEnd.IsZero() && !ts.Before(windowEnd) {
+			// 遇到扫描窗口之后的更新日志行时冻结游标在该行之前，避免历史范围扫描吞掉后续未统计的日志。
+			if !cursorFrozen {
+				cursorFrozen = true
+				frozenOffset = startOffset + lineStart
 			}
+			if err != nil {
+				break
+			}
+			continue
 		}
-		if agg.Add(entry) {
+		if agg.AddParsed(entry, ts) {
 			scanned++
 		}
 		if err != nil {
@@ -342,7 +340,7 @@ func scanCompressedAccessLogFile(ctx context.Context, path string, parser *acces
 			}
 			continue
 		}
-		entry, parseErr := parser.ParseLine(string(line))
+		entry, ts, parseErr := parser.ParseLineBytes(line)
 		if parseErr != nil {
 			skipped++
 			if len(parseErrors) < 20 {
@@ -350,16 +348,14 @@ func scanCompressedAccessLogFile(ctx context.Context, path string, parser *acces
 			}
 			continue
 		}
-		if !windowEnd.IsZero() {
-			if ts, tsErr := time.Parse(time.RFC3339, entry.TS); tsErr == nil && !ts.Before(windowEnd) {
-				sawFutureLine = true
-				if err != nil {
-					break
-				}
-				continue
+		if !windowEnd.IsZero() && !ts.Before(windowEnd) {
+			sawFutureLine = true
+			if err != nil {
+				break
 			}
+			continue
 		}
-		if agg.Add(entry) {
+		if agg.AddParsed(entry, ts) {
 			scanned++
 		}
 		if err != nil {

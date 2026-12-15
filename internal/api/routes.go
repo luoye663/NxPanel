@@ -313,11 +313,38 @@ func (s *Server) setupStaticFiles() {
 	var indexOnce sync.Once
 	var indexHTML []byte
 	var indexErr error
-	loadIndex := func() ([]byte, error) {
+	var injectedMu sync.RWMutex
+	var cachedLoginPath string
+	var cachedInjected []byte
+	loadInjectedIndex := func(loginPath string) ([]byte, error) {
 		indexOnce.Do(func() {
 			indexHTML, indexErr = fs.ReadFile(webFiles, "index.html")
 		})
-		return indexHTML, indexErr
+		if indexErr != nil {
+			return nil, indexErr
+		}
+		injectedMu.RLock()
+		if cachedInjected != nil && cachedLoginPath == loginPath {
+			out := cachedInjected
+			injectedMu.RUnlock()
+			return out, nil
+		}
+		injectedMu.RUnlock()
+
+		encodedPath, _ := json.Marshal(loginPath)
+		script := []byte(`<script>window.__NX_GATE_PATH__=` + string(encodedPath) + `;</script>`)
+		out := indexHTML
+		if idx := bytes.Index(indexHTML, []byte("</head>")); idx >= 0 {
+			out = make([]byte, 0, len(indexHTML)+len(script))
+			out = append(out, indexHTML[:idx]...)
+			out = append(out, script...)
+			out = append(out, indexHTML[idx:]...)
+		}
+		injectedMu.Lock()
+		cachedLoginPath = loginPath
+		cachedInjected = out
+		injectedMu.Unlock()
+		return out, nil
 	}
 
 	s.router.Handle("/assets/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +358,7 @@ func (s *Server) setupStaticFiles() {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		serveInjectedIndex(w, loadIndex, s.CurrentLoginPath())
+		serveInjectedIndex(w, loadInjectedIndex, s.CurrentLoginPath())
 	}))
 
 	s.router.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -350,7 +377,7 @@ func (s *Server) setupStaticFiles() {
 
 		if path == s.CurrentLoginPath() {
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-			serveInjectedIndex(w, loadIndex, s.CurrentLoginPath())
+			serveInjectedIndex(w, loadInjectedIndex, s.CurrentLoginPath())
 			return
 		}
 
@@ -358,21 +385,12 @@ func (s *Server) setupStaticFiles() {
 	})
 }
 
-func serveInjectedIndex(w http.ResponseWriter, loadIndex func() ([]byte, error), loginPath string) {
-	indexHTML, err := loadIndex()
+func serveInjectedIndex(w http.ResponseWriter, loadInjected func(string) ([]byte, error), loginPath string) {
+	// 只在返回 SPA 时注入隐藏入口，匿名未命中路径不会拿到该值。
+	out, err := loadInjected(loginPath)
 	if err != nil {
 		http.Error(w, "index.html not found", http.StatusInternalServerError)
 		return
-	}
-	// 只在返回 SPA 时注入隐藏入口，匿名未命中路径不会拿到该值。
-	encodedPath, _ := json.Marshal(loginPath)
-	script := []byte(`<script>window.__NX_GATE_PATH__=` + string(encodedPath) + `;</script>`)
-	out := indexHTML
-	if idx := bytes.Index(indexHTML, []byte("</head>")); idx >= 0 {
-		out = make([]byte, 0, len(indexHTML)+len(script))
-		out = append(out, indexHTML[:idx]...)
-		out = append(out, script...)
-		out = append(out, indexHTML[idx:]...)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

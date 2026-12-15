@@ -174,14 +174,19 @@ func (r *GeoAccessRepo) ReorderRules(siteID string, ids []string) error {
 	if count != len(ids) {
 		return fmt.Errorf("规则顺序必须包含站点的全部规则")
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	stmt, err := tx.Prepare(`UPDATE site_geo_rules SET sort_order=?, updated_at=? WHERE id=? AND site_id=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	seen := make(map[string]struct{}, len(ids))
 	for order, id := range ids {
 		if _, exists := seen[id]; exists {
 			return fmt.Errorf("规则顺序包含重复 ID")
 		}
 		seen[id] = struct{}{}
-		result, err := tx.Exec(`UPDATE site_geo_rules SET sort_order=?, updated_at=? WHERE id=? AND site_id=?`, order,
-			time.Now().UTC().Format(time.RFC3339), id, siteID)
+		result, err := stmt.Exec(order, now, id, siteID)
 		if err != nil {
 			return err
 		}

@@ -574,28 +574,58 @@ func saveIPs(ctx context.Context, tx *sql.Tx, siteID string, items []IPStat) err
 	return nil
 }
 func saveEntries(ctx context.Context, tx *sql.Tx, siteID string, items []Entry) error {
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO access_analysis_entries (site_id, ts, ip, method, path, raw_path, status, bytes, referer, user_agent, is_anomaly, anomaly_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
+	if len(items) == 0 {
+		return nil
 	}
-	defer stmt.Close()
-	for _, item := range items {
-		item = NormalizeEntryStrings(item)
-		if _, err := stmt.ExecContext(ctx, siteID, item.TS, item.IP, item.Method, item.Path, item.RawPath, item.Status, item.Bytes, item.Referer, item.UserAgent, boolToInt(item.IsAnomaly), item.AnomalyReason); err != nil {
+	const batchSize = 200
+	const prefix = `INSERT INTO access_analysis_entries (site_id, ts, ip, method, path, raw_path, status, bytes, referer, user_agent, is_anomaly, anomaly_reason) VALUES `
+	const rowPlaceholder = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	args := make([]any, 0, min(len(items), batchSize)*12)
+	var b strings.Builder
+	for start := 0; start < len(items); start += batchSize {
+		end := min(start+batchSize, len(items))
+		chunk := items[start:end]
+		b.Reset()
+		b.WriteString(prefix)
+		args = args[:0]
+		for i, item := range chunk {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(rowPlaceholder)
+			item = NormalizeEntryStrings(item)
+			args = append(args, siteID, item.TS, item.IP, item.Method, item.Path, item.RawPath, item.Status, item.Bytes, item.Referer, item.UserAgent, boolToInt(item.IsAnomaly), item.AnomalyReason)
+		}
+		if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 func saveAnomalies(ctx context.Context, tx *sql.Tx, siteID string, items []Anomaly) error {
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO access_analysis_anomalies (site_id, date, kind, target, requests, severity, reason, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
+	if len(items) == 0 {
+		return nil
 	}
-	defer stmt.Close()
-	for _, item := range items {
-		item = normalizeAnomaly(item)
-		if _, err := stmt.ExecContext(ctx, siteID, item.Date, item.Kind, item.Target, item.Requests, item.Severity, item.Reason, item.FirstSeenAt, item.LastSeenAt); err != nil {
+	const batchSize = 250
+	const prefix = `INSERT INTO access_analysis_anomalies (site_id, date, kind, target, requests, severity, reason, first_seen_at, last_seen_at) VALUES `
+	const rowPlaceholder = `(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	args := make([]any, 0, min(len(items), batchSize)*9)
+	var b strings.Builder
+	for start := 0; start < len(items); start += batchSize {
+		end := min(start+batchSize, len(items))
+		chunk := items[start:end]
+		b.Reset()
+		b.WriteString(prefix)
+		args = args[:0]
+		for i, item := range chunk {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(rowPlaceholder)
+			item = normalizeAnomaly(item)
+			args = append(args, siteID, item.Date, item.Kind, item.Target, item.Requests, item.Severity, item.Reason, item.FirstSeenAt, item.LastSeenAt)
+		}
+		if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
 			return err
 		}
 	}

@@ -23,8 +23,9 @@ func newUnixSocketTransport(socketPath string, dialTimeout, idleConnTimeout time
 			d := net.Dialer{Timeout: dialTimeout}
 			return d.DialContext(ctx, "unix", socketPath)
 		},
-		MaxIdleConns:        1,
-		MaxIdleConnsPerHost: 1,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 32,
 		IdleConnTimeout:     idleConnTimeout,
+		DisableCompression:  true,
 	}
 }

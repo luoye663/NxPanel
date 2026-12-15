@@ -232,7 +232,7 @@ func (c *Client) postAccessAnalysisScan(ctx context.Context, in *accessanalysis.
 	if err != nil {
 		return nil, fmt.Errorf("请求失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		return nil, boundedAgentHTTPError(resp.StatusCode, resp.Body)
 	}
@@ -240,16 +240,16 @@ func (c *Client) postAccessAnalysisScan(ctx context.Context, in *accessanalysis.
 	limit := accessAnalysisResponseLimit(in)
 	limited := &io.LimitedReader{R: resp.Body, N: limit + 1}
 	var envelope struct {
-		OK    bool            `json:"ok"`
-		Data  json.RawMessage `json:"data"`
-		Error string          `json:"error"`
+		OK    bool                             `json:"ok"`
+		Data  accessanalysis.AgentScanResponse `json:"data"`
+		Error string                           `json:"error"`
 	}
 	decoder := json.NewDecoder(limited)
 	if err := decoder.Decode(&envelope); err != nil {
 		if limited.N == 0 {
 			return nil, fmt.Errorf("agent 响应超过 %d 字节限制", limit)
 		}
-		return nil, fmt.Errorf("解析访问分析响应 envelope 失败: %w", err)
+		return nil, fmt.Errorf("解析访问分析响应失败: %w", err)
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
 		if limited.N == 0 {
@@ -263,11 +263,7 @@ func (c *Client) postAccessAnalysisScan(ctx context.Context, in *accessanalysis.
 	if !envelope.OK {
 		return nil, fmt.Errorf("访问分析扫描失败: %s", accessanalysis.TruncateUTF8(envelope.Error, int(agentErrorBodyMaxBytes)))
 	}
-	var result accessanalysis.AgentScanResponse
-	if err := json.Unmarshal(envelope.Data, &result); err != nil {
-		return nil, fmt.Errorf("解析访问分析扫描响应失败: %w", err)
-	}
-	return &result, nil
+	return &envelope.Data, nil
 }
 
 func accessAnalysisResponseLimit(req *accessanalysis.AgentScanRequest) int64 {
@@ -518,7 +514,7 @@ func (c *Client) FilesUploadStream(ctx context.Context, path string, content io.
 		_ = pipeReader.CloseWithError(err)
 		return fmt.Errorf("流式上传请求失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		var agentResp AgentResponse
@@ -567,7 +563,7 @@ func (c *Client) FilesUploadWithTimeout(ctx context.Context, path, contentBase64
 	if err != nil {
 		return fmt.Errorf("上传文件请求失败: %w", err)
 	}
-	defer respHTTP.Body.Close()
+	defer drainAndClose(respHTTP.Body)
 
 	if respHTTP.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(respHTTP.Body, agentErrorBodyMaxBytes))
@@ -801,7 +797,7 @@ func (c *Client) postJSONRaw(ctx context.Context, path string, in any, out any) 
 	if err != nil {
 		return fmt.Errorf("请求失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, agentErrorBodyMaxBytes))
@@ -833,7 +829,7 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return fmt.Errorf("请求失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, agentErrorBodyMaxBytes))
@@ -849,4 +845,13 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	}
 
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// drainAndClose 排空 JSON 响应尾部空白/换行，使 Unix Socket HTTP keep-alive 连接能够安全复用。
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 4096))
+	_ = body.Close()
 }
