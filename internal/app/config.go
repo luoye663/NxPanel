@@ -9,7 +9,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -832,58 +831,22 @@ func InitLoggerToFileWithRotation(level, format, logFile string, rotate ServiceL
 		closer = f
 	}
 
-	var fileHandler slog.Handler
+	// 使用单一 slog Handler 配合 io.MultiWriter，避免每条日志重复做两次 JSON/Text 序列化。
+	out := io.MultiWriter(os.Stdout, writer)
+	var combinedHandler slog.Handler
 	switch strings.ToLower(format) {
 	case "text":
-		fileHandler = slog.NewTextHandler(writer, opts)
+		combinedHandler = slog.NewTextHandler(out, opts)
 	default:
-		fileHandler = slog.NewJSONHandler(writer, opts)
+		combinedHandler = slog.NewJSONHandler(out, opts)
 	}
 
-	return slog.New(&multiHandler{handlers: []slog.Handler{handler, fileHandler}}), closer
+	return slog.New(combinedHandler), closer
 }
 
 type noopCloser struct{}
 
 func (noopCloser) Close() error { return nil }
-
-type multiHandler struct {
-	handlers []slog.Handler
-}
-
-func (m *multiHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	for _, h := range m.handlers {
-		if h.Enabled(ctx, level) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *multiHandler) Handle(ctx context.Context, r slog.Record) error {
-	for _, h := range m.handlers {
-		if err := h.Handle(ctx, r.Clone()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m *multiHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	handlers := make([]slog.Handler, len(m.handlers))
-	for i, h := range m.handlers {
-		handlers[i] = h.WithAttrs(attrs)
-	}
-	return &multiHandler{handlers: handlers}
-}
-
-func (m *multiHandler) WithGroup(name string) slog.Handler {
-	handlers := make([]slog.Handler, len(m.handlers))
-	for i, h := range m.handlers {
-		handlers[i] = h.WithGroup(name)
-	}
-	return &multiHandler{handlers: handlers}
-}
 
 // parseLogLevel 将字符串转换为 slog.Level
 func parseLogLevel(level string) slog.Level {

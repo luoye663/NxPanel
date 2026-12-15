@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,7 +18,14 @@ import (
 	"github.com/luoye663/nxpanel/internal/accessanalysis"
 )
 
+const (
+	accessScanRequestBodyMaxBytes = 1 << 20
+	accessScanMaxGzipRatio        = 100
+	accessScanGzipMinAllowance    = 1 << 20
+)
+
 func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, accessScanRequestBodyMaxBytes)
 	var req accessanalysis.AgentScanRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
@@ -54,21 +62,41 @@ func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request
 	defer cancel()
 
 	agg := accessanalysis.NewAggregatorWithLimits(from, to, aggregationLimits)
-	result := accessanalysis.AgentScanResponse{}
-	paths := []string{req.Path}
+	result := accessanalysis.AgentScanResponse{Cursor: req.Cursor}
+	var paths []string
 	if req.IncludeRotated {
 		paths = append(paths, rotatedLogCandidates(req.Path, limits.rotatedFiles)...)
 	}
+	paths = append(paths, req.Path)
 	budget := &accessScanBudget{bytesRemaining: req.MaxBytes, linesRemaining: req.MaxLines}
 	for _, path := range paths {
 		if _, err := s.getPolicy().Validate(path); err != nil {
 			continue
 		}
-		cursor := accessanalysis.Cursor{}
+		var (
+			fileCursor accessanalysis.Cursor
+			scanned    int64
+			skipped    int64
+			truncated  bool
+			errors     []string
+		)
 		if path == req.Path {
-			cursor = req.Cursor
+			fileCursor, scanned, skipped, truncated, errors = scanAccessLogFile(ctx, path, parser, agg, req.Cursor, budget, limits.maxLineBytes)
+			result.Cursor = fileCursor
+		} else {
+			prev := req.RotatedCursors[path]
+			if isGzipLogPath(path) {
+				fileCursor, scanned, skipped, truncated, errors = scanCompressedAccessLogFile(ctx, path, parser, agg, prev, budget, limits.maxLineBytes)
+			} else {
+				fileCursor, scanned, skipped, truncated, errors = scanAccessLogFile(ctx, path, parser, agg, prev, budget, limits.maxLineBytes)
+			}
+			if fileCursor.Inode != 0 && fileCursor != prev {
+				if result.RotatedCursors == nil {
+					result.RotatedCursors = make(map[string]accessanalysis.Cursor)
+				}
+				result.RotatedCursors[path] = fileCursor
+			}
 		}
-		fileCursor, scanned, skipped, truncated, errors := scanAccessLogFile(ctx, path, parser, agg, cursor, budget, limits.maxLineBytes)
 		result.ScannedLines += scanned
 		result.SkippedLines += skipped
 		result.Truncated = result.Truncated || truncated
@@ -78,14 +106,12 @@ func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request
 				result.ParseErrors = result.ParseErrors[:20]
 			}
 		}
-		if path == req.Path {
-			result.Cursor = fileCursor
-		}
 		if result.Truncated {
 			break
 		}
 	}
 	aggResult := agg.Result()
+	result.DailyUniqueIPs = aggResult.DailyUniqueIPs
 	result.Hourly = aggResult.Hourly
 	result.Paths = aggResult.Paths
 	result.IPs = aggResult.IPs
@@ -97,6 +123,7 @@ func (s *Server) handleAccessAnalysisScan(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleAccessAnalysisFormatDetect(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, accessScanRequestBodyMaxBytes)
 	var req accessanalysis.AgentFormatDetectRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAgentError(w, http.StatusBadRequest, "请求体格式错误: "+err.Error())
@@ -175,11 +202,18 @@ func scanAccessLogFile(ctx context.Context, path string, parser *accessanalysis.
 	var scanned, skipped, readBytes int64
 	parseErrors := []string{}
 	truncated := false
+	windowEnd := agg.To()
+	cursorFrozen := false
+	frozenOffset := startOffset
 	for budget.linesRemaining > 0 && budget.bytesRemaining > 0 {
 		select {
 		case <-ctx.Done():
 			truncated = true
-			return accessanalysis.Cursor{Inode: inode, Offset: startOffset + readBytes, FileSize: info.Size()}, scanned, skipped, truncated, parseErrors
+			finalOffset := startOffset + readBytes
+			if cursorFrozen {
+				finalOffset = frozenOffset
+			}
+			return accessanalysis.Cursor{Inode: inode, Offset: finalOffset, FileSize: info.Size()}, scanned, skipped, truncated, parseErrors
 		default:
 		}
 		lineStart := readBytes
@@ -192,7 +226,11 @@ func scanAccessLogFile(ctx context.Context, path string, parser *accessanalysis.
 		if err == io.EOF && limited.N == 0 && startOffset+readBytes < info.Size() && (len(line) == 0 || line[len(line)-1] != '\n') {
 			// The request byte budget ended inside this physical line. Rewind the
 			// persisted cursor so the next scan reparses the complete line.
-			return accessanalysis.Cursor{Inode: inode, Offset: startOffset + lineStart, FileSize: info.Size()}, scanned, skipped, true, parseErrors
+			finalOffset := startOffset + lineStart
+			if cursorFrozen {
+				finalOffset = frozenOffset
+			}
+			return accessanalysis.Cursor{Inode: inode, Offset: finalOffset, FileSize: info.Size()}, scanned, skipped, true, parseErrors
 		}
 		budget.linesRemaining--
 		if oversized {
@@ -210,6 +248,19 @@ func scanAccessLogFile(ctx context.Context, path string, parser *accessanalysis.
 			}
 			continue
 		}
+		if !windowEnd.IsZero() {
+			if ts, tsErr := time.Parse(time.RFC3339, entry.TS); tsErr == nil && !ts.Before(windowEnd) {
+				// 遇到扫描窗口之后的更新日志行时冻结游标在该行之前，避免历史范围扫描吞掉后续未统计的日志。
+				if !cursorFrozen {
+					cursorFrozen = true
+					frozenOffset = startOffset + lineStart
+				}
+				if err != nil {
+					break
+				}
+				continue
+			}
+		}
 		if agg.Add(entry) {
 			scanned++
 		}
@@ -220,7 +271,111 @@ func scanAccessLogFile(ctx context.Context, path string, parser *accessanalysis.
 	if budget.linesRemaining <= 0 || budget.bytesRemaining <= 0 || ctx.Err() != nil {
 		truncated = true
 	}
-	return accessanalysis.Cursor{Inode: inode, Offset: startOffset + readBytes, FileSize: info.Size()}, scanned, skipped, truncated, parseErrors
+	finalOffset := startOffset + readBytes
+	if cursorFrozen {
+		finalOffset = frozenOffset
+	}
+	return accessanalysis.Cursor{Inode: inode, Offset: finalOffset, FileSize: info.Size()}, scanned, skipped, truncated, parseErrors
+}
+
+func isGzipLogPath(path string) bool {
+	return strings.HasSuffix(strings.ToLower(path), ".gz")
+}
+
+// scanCompressedAccessLogFile 在共享字节/行数/时间及解压比预算内流式扫描 .gz 切割日志。
+func scanCompressedAccessLogFile(ctx context.Context, path string, parser *accessanalysis.Parser, agg *accessanalysis.Aggregator, prev accessanalysis.Cursor, budget *accessScanBudget, maxLineBytes int) (accessanalysis.Cursor, int64, int64, bool, []string) {
+	file, err := os.Open(path)
+	if err != nil {
+		return prev, 0, 0, false, []string{err.Error()}
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return prev, 0, 0, false, []string{err.Error()}
+	}
+	inode := inodeOf(info)
+	if prev.Inode == inode && prev.FileSize == info.Size() && prev.Offset >= info.Size() && info.Size() > 0 {
+		return prev, 0, 0, false, nil
+	}
+
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		return prev, 0, 0, false, []string{fmt.Sprintf("解压切割日志失败 %s: %v", filepath.Base(path), err)}
+	}
+	defer gz.Close()
+
+	maxAllowed := budget.bytesRemaining
+	ratioCap := info.Size() * accessScanMaxGzipRatio
+	if ratioCap < accessScanGzipMinAllowance {
+		ratioCap = accessScanGzipMinAllowance
+	}
+	if ratioCap < maxAllowed {
+		maxAllowed = ratioCap
+	}
+	limited := &io.LimitedReader{R: gz, N: maxAllowed}
+	reader := bufio.NewReaderSize(limited, maxLineBytes+1)
+	var scanned, skipped int64
+	parseErrors := []string{}
+	truncated := false
+	windowEnd := agg.To()
+	sawFutureLine := false
+
+	for budget.linesRemaining > 0 && budget.bytesRemaining > 0 && limited.N > 0 {
+		select {
+		case <-ctx.Done():
+			return prev, scanned, skipped, true, parseErrors
+		default:
+		}
+		line, consumed, oversized, err := readBoundedLine(reader, maxLineBytes)
+		if consumed == 0 && err != nil {
+			if err != io.EOF {
+				parseErrors = appendParseError(parseErrors, err)
+			}
+			break
+		}
+		budget.bytesRemaining -= consumed
+		budget.linesRemaining--
+		if oversized {
+			skipped++
+			if err != nil && err != io.EOF {
+				parseErrors = appendParseError(parseErrors, err)
+			}
+			continue
+		}
+		entry, parseErr := parser.ParseLine(string(line))
+		if parseErr != nil {
+			skipped++
+			if len(parseErrors) < 20 {
+				parseErrors = append(parseErrors, accessanalysis.TruncateUTF8(parseErr.Error(), accessanalysis.MaxAnomalyReasonBytes))
+			}
+			continue
+		}
+		if !windowEnd.IsZero() {
+			if ts, tsErr := time.Parse(time.RFC3339, entry.TS); tsErr == nil && !ts.Before(windowEnd) {
+				sawFutureLine = true
+				if err != nil {
+					break
+				}
+				continue
+			}
+		}
+		if agg.Add(entry) {
+			scanned++
+		}
+		if err != nil {
+			if err != io.EOF {
+				parseErrors = appendParseError(parseErrors, err)
+			}
+			break
+		}
+	}
+	if budget.linesRemaining <= 0 || budget.bytesRemaining <= 0 || limited.N <= 0 || ctx.Err() != nil {
+		truncated = true
+	}
+	if truncated || sawFutureLine {
+		return prev, scanned, skipped, truncated, parseErrors
+	}
+	return accessanalysis.Cursor{Inode: inode, Offset: info.Size(), FileSize: info.Size()}, scanned, skipped, false, parseErrors
 }
 
 func inodeOf(info os.FileInfo) uint64 {
@@ -231,12 +386,22 @@ func inodeOf(info os.FileInfo) uint64 {
 }
 
 func rotatedLogCandidates(path string, maxFiles int) []string {
-	matches, _ := filepath.Glob(path + "*")
-	items := []string{}
-	for _, item := range matches {
-		if item != path && !strings.HasSuffix(item, ".tmp") {
-			items = append(items, item)
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	items := make([]string, 0)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
 		}
+		name := entry.Name()
+		if !isRotatedLogName(base, name) {
+			continue
+		}
+		items = append(items, filepath.Join(dir, name))
 	}
 	sort.Strings(items)
 	if maxFiles >= 0 && len(items) > maxFiles {

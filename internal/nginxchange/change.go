@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/agentclient"
@@ -45,6 +46,11 @@ func Apply(ctx context.Context, client agent, ops audit, id string, changes []ag
 		err = errors.New("Agent 未返回文件事务确认")
 	}
 	if err != nil {
+		var httpErr *agentclient.HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict {
+			_ = ops.UpdateError(id, "failed", app.ErrConfigDrifted, "配置文件已被外部修改，请刷新后重试", "")
+			return app.NewAppError(app.ErrConfigDrifted, "配置文件已被外部修改，请刷新后重试", nil)
+		}
 		_ = ops.UpdateError(id, "failed", app.ErrAgentUnavailable, err.Error(), "")
 		return app.NewAppError(app.ErrAgentUnavailable, prefix+err.Error(), nil)
 	}

@@ -152,14 +152,22 @@ func (g *nginxGeneration) workersOf(master nginxProcess) (map[nginxProcess]bool,
 	if current, err := g.identity(master.pid); err != nil || current != master {
 		return result, fmt.Errorf("Nginx master identity changed while inspecting workers")
 	}
+	var children []string
 	text, err := procText(filepath.Join(g.proc, master.pid, "task", master.pid, "children"))
 	if os.IsNotExist(err) {
-		return result, nil
-	}
-	if err != nil {
+		// 若主进程仍存活但内核未启用 CONFIG_PROC_CHILDREN，回退扫描 /proc/*/stat 的 ppid。
+		if current, idErr := g.identity(master.pid); idErr != nil || current != master {
+			return result, nil
+		}
+		children, err = g.childPIDsByPPID(master.pid)
+		if err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
+	} else {
+		children = strings.Fields(text)
 	}
-	children := strings.Fields(text)
 	if len(children) > 4096 {
 		return nil, fmt.Errorf("worker count exceeds inspection budget")
 	}
@@ -183,6 +191,56 @@ func (g *nginxGeneration) workersOf(master nginxProcess) (map[nginxProcess]bool,
 		return nil, fmt.Errorf("Nginx master identity changed while inspecting workers")
 	}
 	return result, nil
+}
+
+func (g *nginxGeneration) childPIDsByPPID(masterPID string) ([]string, error) {
+	entries, err := os.ReadDir(g.proc)
+	if err != nil {
+		return nil, err
+	}
+	var children []string
+	scanned := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid := entry.Name()
+		if !isNumericPID(pid) {
+			continue
+		}
+		scanned++
+		if scanned > 65536 {
+			return nil, fmt.Errorf("process scan exceeds inspection budget")
+		}
+		stat, err := procText(filepath.Join(g.proc, pid, "stat"))
+		if err != nil {
+			continue
+		}
+		end := strings.LastIndexByte(stat, ')')
+		if end < 0 || end+2 >= len(stat) {
+			continue
+		}
+		fields := strings.Fields(stat[end+2:])
+		if len(fields) >= 2 && fields[1] == masterPID {
+			children = append(children, pid)
+			if len(children) > 4096 {
+				return nil, fmt.Errorf("worker count exceeds inspection budget")
+			}
+		}
+	}
+	return children, nil
+}
+
+func isNumericPID(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 func (g *nginxGeneration) wait(ctx context.Context) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -312,7 +370,7 @@ func (s *Server) captureReloadGeneration(ctx context.Context) (func(context.Cont
 	if bin == "" || conf == "" {
 		return nil, fmt.Errorf("configured Nginx executable and main configuration are required")
 	}
-	result, err := s.executor.run(ctx, bin, "-V")
+	result, err := s.executor.runtimeVersion(ctx, bin)
 	if err != nil {
 		return nil, fmt.Errorf("cannot inspect compiled Nginx configuration")
 	}

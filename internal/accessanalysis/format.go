@@ -51,6 +51,7 @@ func TestCustomPattern(pattern, sample string) FormatDetectResponse {
 		return FormatDetectResponse{Format: string(FormatCustom), Parseable: false, FailureRate: 1, RecommendedConf: RecommendedNxpanelJSON, Errors: []string{err.Error()}}
 	}
 	lines := sampleLines(sample, 20)
+	ok := 0
 	entries := []Entry{}
 	errors := []string{}
 	for _, line := range lines {
@@ -61,15 +62,16 @@ func TestCustomPattern(pattern, sample string) FormatDetectResponse {
 			}
 			continue
 		}
+		ok++
 		if len(entries) < 5 {
 			entries = append(entries, entry)
 		}
 	}
 	failureRate := 1.0
 	if len(lines) > 0 {
-		failureRate = float64(len(lines)-len(entries)) / float64(len(lines))
+		failureRate = float64(len(lines)-ok) / float64(len(lines))
 	}
-	return FormatDetectResponse{Format: string(FormatCustom), Parseable: len(entries) > 0, FailureRate: failureRate, Samples: entries, RecommendedConf: RecommendedNxpanelJSON, Errors: errors}
+	return FormatDetectResponse{Format: string(FormatCustom), Parseable: ok > 0, FailureRate: failureRate, Samples: entries, RecommendedConf: RecommendedNxpanelJSON, Errors: errors}
 }
 
 func sampleLines(sample string, max int) []string {

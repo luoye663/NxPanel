@@ -196,32 +196,35 @@ type Cursor struct {
 }
 
 type AgentScanRequest struct {
-	Path           string `json:"path"`
-	FromTime       string `json:"from_time"`
-	ToTime         string `json:"to_time"`
-	MaxBytes       int64  `json:"max_bytes"`
-	MaxLines       int64  `json:"max_lines"`
-	Format         string `json:"format"`
-	CustomPattern  string `json:"custom_pattern"`
-	Cursor         Cursor `json:"cursor"`
-	IncludeRotated bool   `json:"include_rotated"`
-	NormalizeQuery bool   `json:"normalize_query"`
-	CollectEntries bool   `json:"collect_entries"`
-	MaxEntries     int    `json:"max_entries"`
+	Path           string            `json:"path"`
+	FromTime       string            `json:"from_time"`
+	ToTime         string            `json:"to_time"`
+	MaxBytes       int64             `json:"max_bytes"`
+	MaxLines       int64             `json:"max_lines"`
+	Format         string            `json:"format"`
+	CustomPattern  string            `json:"custom_pattern"`
+	Cursor         Cursor            `json:"cursor"`
+	RotatedCursors map[string]Cursor `json:"rotated_cursors,omitempty"`
+	IncludeRotated bool              `json:"include_rotated"`
+	NormalizeQuery bool              `json:"normalize_query"`
+	CollectEntries bool              `json:"collect_entries"`
+	MaxEntries     int               `json:"max_entries"`
 }
 
 type AgentScanResponse struct {
-	Cursor        Cursor          `json:"cursor"`
-	ScannedLines  int64           `json:"scanned_lines"`
-	SkippedLines  int64           `json:"skipped_lines"`
-	Truncated     bool            `json:"truncated"`
-	Hourly        []HourlyPoint   `json:"hourly"`
-	Paths         []PathStat      `json:"paths"`
-	IPs           []IPStat        `json:"ips"`
-	EntriesSample []Entry         `json:"entries_sample"`
-	Anomalies     []Anomaly       `json:"anomalies"`
-	ParseErrors   []string        `json:"parse_errors"`
-	Truncation    TruncationStats `json:"truncation"`
+	Cursor         Cursor            `json:"cursor"`
+	RotatedCursors map[string]Cursor `json:"rotated_cursors,omitempty"`
+	DailyUniqueIPs map[string]int64  `json:"daily_unique_ips,omitempty"`
+	ScannedLines   int64             `json:"scanned_lines"`
+	SkippedLines   int64             `json:"skipped_lines"`
+	Truncated      bool              `json:"truncated"`
+	Hourly         []HourlyPoint     `json:"hourly"`
+	Paths          []PathStat        `json:"paths"`
+	IPs            []IPStat          `json:"ips"`
+	EntriesSample  []Entry           `json:"entries_sample"`
+	Anomalies      []Anomaly         `json:"anomalies"`
+	ParseErrors    []string          `json:"parse_errors"`
+	Truncation     TruncationStats   `json:"truncation"`
 }
 
 type TruncationStats struct {

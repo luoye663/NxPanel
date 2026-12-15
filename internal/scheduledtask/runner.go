@@ -106,7 +106,7 @@ func (r *Runner) run(ctx context.Context, taskID, trigger string, expectedVersio
 			errText = fmt.Sprintf("任务 panic: %v", recovered)
 		}
 		finishedAt = time.Now().UTC()
-		next, nextErr := r.nextAfterFinish(*task, finishedAt)
+		next, nextErr := r.nextAfterOutcome(*task, *run, status, finishedAt)
 		if nextErr != nil && errText == "" {
 			status = RunStatusFailed
 			errText = nextErr.Error()
@@ -133,7 +133,7 @@ func (r *Runner) run(ctx context.Context, taskID, trigger string, expectedVersio
 	// 所有任务都通过 timeout context 执行，避免业务卡死后长期占用锁。
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	err = handler.Run(runCtx, *task, RunContext{RunID: run.ID, Trigger: trigger, Attempt: run.Attempt})
+	err = handler.Run(runCtx, *task, RunContext{RunID: run.ID, Trigger: run.Trigger, Attempt: run.Attempt})
 	if err == nil {
 		return
 	}
@@ -144,6 +144,24 @@ func (r *Runner) run(ctx context.Context, taskID, trigger string, expectedVersio
 		status = RunStatusCancelled
 	}
 	errText = err.Error()
+}
+
+func (r *Runner) nextAfterOutcome(task Task, run Run, status string, finishedAt time.Time) (time.Time, error) {
+	schedNext, err := r.nextAfterFinish(task, finishedAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if (status == RunStatusFailed || status == RunStatusTimeout) && task.Enabled && task.MaxRetries > 0 && run.Attempt <= task.MaxRetries {
+		delay := time.Duration(task.RetryDelaySeconds) * time.Second
+		if delay <= 0 {
+			delay = 60 * time.Second
+		}
+		retryAt := finishedAt.Add(delay)
+		if schedNext.IsZero() || retryAt.Before(schedNext) {
+			return retryAt, nil
+		}
+	}
+	return schedNext, nil
 }
 
 func (r *Runner) nextAfterFinish(task Task, finishedAt time.Time) (time.Time, error) {

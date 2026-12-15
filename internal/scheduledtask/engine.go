@@ -149,25 +149,33 @@ func (e *Engine) loop() {
 	defer e.wg.Done()
 	reconcileTicker := time.NewTicker(e.reconcileInterval)
 	defer reconcileTicker.Stop()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	var retryUntil time.Time
 	for {
 		nextAt, ok := e.peekNext()
 		if !retryUntil.IsZero() && (!ok || retryUntil.After(nextAt)) {
 			nextAt, ok = retryUntil, true
 		}
-		var timer *time.Timer
 		var timerC <-chan time.Time
 		if ok {
 			delay := time.Until(nextAt)
 			if delay < 0 {
 				delay = 0
 			}
-			timer = time.NewTimer(delay)
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
 			timerC = timer.C
 		}
 		select {
 		case <-e.ctx.Done():
-			stopTimer(timer)
 			return
 		case <-e.wake:
 			stopTimer(timer)
@@ -241,6 +249,7 @@ func (e *Engine) loadTask(ctx context.Context, task *Task, now time.Time) {
 		e.remove(task.ID)
 		return
 	}
+	version := task.Version
 	if task.NextRunAt == nil || !task.NextRunAt.Equal(next) {
 		updated, err := e.repo.UpdateNextRun(ctx, task.ID, task.Version, next, TaskStatusIdle, "")
 		if err != nil {
@@ -251,22 +260,14 @@ func (e *Engine) loadTask(ctx context.Context, task *Task, now time.Time) {
 			e.ReloadTask(task.ID)
 			return
 		}
-		refreshed, err := e.repo.Get(ctx, task.ID)
-		if err != nil || refreshed == nil || !refreshed.Enabled || refreshed.NextRunAt == nil {
-			return
-		}
-		if taskRunningOrLocked(*refreshed, time.Now().UTC()) {
-			e.remove(task.ID)
-			return
-		}
-		task = refreshed
-		next = *task.NextRunAt
+		version = task.Version + 1
 	}
-	e.upsert(task.ID, next, task.Version)
+	e.upsert(task.ID, next, version)
 }
 
-// dispatchDue returns true when the bounded queue is full. The current heap
-// item remains indexed and is retried after a short backoff.
+// dispatchDue returns true when the bounded queue is full or a transient DB
+// read failed. The current heap item remains indexed and is retried after a
+// short backoff instead of spinning in a 0ms wake loop.
 func (e *Engine) dispatchDue() bool {
 	for {
 		now := time.Now().UTC()
@@ -276,9 +277,11 @@ func (e *Engine) dispatchDue() bool {
 		}
 		task, err := e.repo.Get(e.ctx, item.taskID)
 		if err != nil {
-			e.remove(item.taskID)
-			e.ReloadTask(item.taskID)
-			continue
+			if e.ctx.Err() != nil {
+				return false
+			}
+			slog.Warn("读取待派发计划任务失败，稍后退避重试", "task_id", item.taskID, "error", err)
+			return true
 		}
 		if task == nil || !task.Enabled || task.NextRunAt == nil {
 			e.remove(item.taskID)

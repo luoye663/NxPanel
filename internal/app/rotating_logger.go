@@ -27,16 +27,18 @@ type rotatedServiceLogFile struct {
 
 // RotatingFileWriter 是 API/Agent 运行日志专用 writer，只在超过大小时切割当前活跃日志。
 type RotatingFileWriter struct {
-	mu       sync.Mutex
-	path     string
-	file     *os.File
-	size     int64
-	maxSize  int64
-	maxCount int
-	maxAge   time.Duration
-	interval time.Duration
-	stopCh   chan struct{}
-	closed   bool
+	mu        sync.Mutex
+	path      string
+	file      *os.File
+	size      int64
+	maxSize   int64
+	maxCount  int
+	maxAge    time.Duration
+	interval  time.Duration
+	stopCh    chan struct{}
+	cleanupCh chan struct{}
+	wg        sync.WaitGroup
+	closed    bool
 }
 
 func NewRotatingFileWriter(path string, cfg ServiceLogRotateConfig) (*RotatingFileWriter, error) {
@@ -58,16 +60,18 @@ func NewRotatingFileWriter(path string, cfg ServiceLogRotateConfig) (*RotatingFi
 	}
 
 	w := &RotatingFileWriter{
-		path:     path,
-		maxSize:  maxSize,
-		maxCount: maxCount,
-		maxAge:   maxAge,
-		interval: interval,
-		stopCh:   make(chan struct{}),
+		path:      path,
+		maxSize:   maxSize,
+		maxCount:  maxCount,
+		maxAge:    maxAge,
+		interval:  interval,
+		stopCh:    make(chan struct{}),
+		cleanupCh: make(chan struct{}, 1),
 	}
 	if err := w.openActive(); err != nil {
 		return nil, err
 	}
+	w.wg.Add(1)
 	go w.run()
 	return w, nil
 }
@@ -106,6 +110,7 @@ func (w *RotatingFileWriter) Close() error {
 	w.file = nil
 	w.mu.Unlock()
 
+	w.wg.Wait()
 	if f != nil {
 		return f.Close()
 	}
@@ -113,15 +118,25 @@ func (w *RotatingFileWriter) Close() error {
 }
 
 func (w *RotatingFileWriter) run() {
+	defer w.wg.Done()
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			w.checkAndCleanup()
+		case <-w.cleanupCh:
+			_ = cleanupRotatedServiceLogs(w.path, w.maxCount, w.maxAge)
 		case <-w.stopCh:
 			return
 		}
+	}
+}
+
+func (w *RotatingFileWriter) triggerCleanup() {
+	select {
+	case w.cleanupCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -175,7 +190,8 @@ func (w *RotatingFileWriter) rotateLocked() error {
 	if err := w.openActive(); err != nil {
 		return err
 	}
-	_ = cleanupRotatedServiceLogs(w.path, w.maxCount, w.maxAge)
+	// 目录扫描与旧日志清理在后台 goroutine 锁外执行，避免持写锁阻塞所有并发日志输出。
+	w.triggerCleanup()
 	return nil
 }
 

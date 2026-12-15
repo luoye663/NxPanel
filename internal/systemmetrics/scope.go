@@ -32,7 +32,11 @@ func ParseScope(raw string) Scope {
 // FilterSnapshot 根据订阅 scope 裁剪快照，避免常驻仪表盘接收弹窗专用的大字段。
 // 注意：这里返回的是 Snapshot 值拷贝，清空切片/结构体不会影响 Service 缓存的原始 last。
 func FilterSnapshot(snapshot Snapshot, rawScope string) Snapshot {
-	scope := ParseScope(rawScope)
+	return FilterSnapshotByScope(snapshot, ParseScope(rawScope))
+}
+
+// FilterSnapshotByScope 使用已解析的 Scope 裁剪快照，避免每次广播重复切分 scope 字符串。
+func FilterSnapshotByScope(snapshot Snapshot, scope Scope) Snapshot {
 	if !scope.LoadDetail {
 		snapshot.CPU.Times = CPUTimePercent{}
 	}

@@ -144,6 +144,9 @@ func (svc *Service) Search(ctx context.Context, siteID, logType, keyword, rotate
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasSuffix(strings.ToLower(logPath), ".gz") {
+		return nil, app.NewAppError(app.ErrValidationFailed, "压缩日志文件（.gz）暂不支持在线搜索，请下载后查看", nil)
+	}
 	if lines <= 0 {
 		lines = defaultMaxLines
 	}
@@ -183,6 +186,9 @@ func (svc *Service) RotatedTail(ctx context.Context, siteID, logType, name strin
 	basePath, err := svc.resolveLogPath(siteID, logType, "")
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".gz") {
+		return nil, app.NewAppError(app.ErrValidationFailed, "压缩日志文件（.gz）暂不支持在线预览，请下载后查看", nil)
 	}
 	if lines <= 0 {
 		lines = defaultMaxLines

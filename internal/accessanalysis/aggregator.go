@@ -66,6 +66,11 @@ func NewAggregatorWithLimits(from, to time.Time, limits AggregationLimits) *Aggr
 	}
 }
 
+// To 返回当前聚合窗口的右开区间边界，用于防止扫描游标越过尚未计入统计的新日志。
+func (a *Aggregator) To() time.Time {
+	return a.to
+}
+
 func (a *Aggregator) Add(entry Entry) bool {
 	entry = NormalizeEntryStrings(entry)
 	ts, err := time.Parse(time.RFC3339, entry.TS)
@@ -139,9 +144,14 @@ func (a *Aggregator) Result() AgentScanResponse {
 		return paths[i].Requests > paths[j].Requests
 	})
 	ips := make([]IPStat, 0, len(a.ips))
+	dailyUniqueIPs := make(map[string]int64)
 	for _, bucket := range a.ips {
 		bucket.UniquePaths = int64(len(bucket.paths))
 		ips = append(ips, bucket.IPStat)
+		dailyUniqueIPs[bucket.Date]++
+	}
+	if len(dailyUniqueIPs) == 0 {
+		dailyUniqueIPs = nil
 	}
 	sort.Slice(ips, func(i, j int) bool {
 		if ips[i].Requests == ips[j].Requests {
@@ -169,7 +179,7 @@ func (a *Aggregator) Result() AgentScanResponse {
 		return anomalies[i].Requests > anomalies[j].Requests
 	})
 	a.truncation.Truncated = a.truncation.PathsDropped+a.truncation.IPsDropped+a.truncation.HourlyDropped+a.truncation.AnomaliesDropped+a.truncation.EntriesDropped+a.truncation.UniqueValuesDropped > 0
-	return AgentScanResponse{Hourly: hourly, Paths: paths, IPs: ips, EntriesSample: a.entries, Anomalies: anomalies, Truncation: a.truncation}
+	return AgentScanResponse{DailyUniqueIPs: dailyUniqueIPs, Hourly: hourly, Paths: paths, IPs: ips, EntriesSample: a.entries, Anomalies: anomalies, Truncation: a.truncation}
 }
 
 func (a *Aggregator) admitDistinct() bool {

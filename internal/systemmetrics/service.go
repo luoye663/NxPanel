@@ -12,20 +12,24 @@ type snapshotCollector interface {
 	Collect(CollectOptions) (Snapshot, error)
 }
 
+const minCollectGap = 250 * time.Millisecond
+
 type Service struct {
 	collector snapshotCollector
 	interval  time.Duration
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	mu        sync.Mutex
-	subs      map[uint64]subscriber
-	nextSub   uint64
-	last      *Snapshot
-	wake      chan struct{}
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	closing   bool
+	mu             sync.Mutex
+	subs           map[uint64]subscriber
+	nextSub        uint64
+	last           *Snapshot
+	lastAt         time.Time
+	lastIncludeTop bool
+	wake           chan struct{}
+	wg             sync.WaitGroup
+	closeOnce      sync.Once
+	closing        bool
 }
 
 type subscriber struct {
@@ -66,13 +70,19 @@ func (s *Service) Subscribe(ctx context.Context, scope string) (<-chan Snapshot,
 	s.nextSub++
 	id := s.nextSub
 	ch := make(chan Snapshot, 4)
-	s.subs[id] = subscriber{ch: ch, scope: ParseScope(scope)}
-	if s.last != nil {
-		ch <- FilterSnapshot(*s.last, scope)
+	wasEmpty := len(s.subs) == 0
+	parsedScope := ParseScope(scope)
+	wantsTop := parsedScope.LoadDetail || parsedScope.CPUDetail || parsedScope.MemoryDetail
+	s.subs[id] = subscriber{ch: ch, scope: parsedScope}
+	shouldWake := wasEmpty || (wantsTop && !s.lastIncludeTop)
+	if s.last != nil && (!wantsTop || s.lastIncludeTop) && time.Since(s.lastAt) <= s.interval*2 {
+		ch <- FilterSnapshotByScope(*s.last, parsedScope)
 	}
 	s.wg.Add(1)
 	s.mu.Unlock()
-	s.notify()
+	if shouldWake {
+		s.notify()
+	}
 
 	var once sync.Once
 	unsub := func() {
@@ -81,9 +91,13 @@ func (s *Service) Subscribe(ctx context.Context, scope string) (<-chan Snapshot,
 			if existing, ok := s.subs[id]; ok {
 				close(existing.ch)
 				delete(s.subs, id)
+				if len(s.subs) == 0 {
+					s.last = nil
+					s.lastAt = time.Time{}
+					s.lastIncludeTop = false
+				}
 			}
 			s.mu.Unlock()
-			s.notify()
 		})
 	}
 
@@ -118,6 +132,12 @@ func (s *Service) Close() {
 func (s *Service) loop() {
 	defer s.wg.Done()
 	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	var lastSampleAt time.Time
 	for {
 		if !s.hasSubscribers() {
 			select {
@@ -128,7 +148,27 @@ func (s *Service) loop() {
 			}
 		}
 
+		// 避免切换 scope 或短时间重连触发亚毫秒级连续采样导致 CPU/网卡/磁盘 delta 失真。
+		if !lastSampleAt.IsZero() {
+			if wait := minCollectGap - time.Since(lastSampleAt); wait > 0 {
+				if timer == nil {
+					timer = time.NewTimer(wait)
+				} else {
+					timer.Reset(wait)
+				}
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-timer.C:
+				}
+				if !s.hasSubscribers() {
+					continue
+				}
+			}
+		}
+
 		s.publishOnce()
+		lastSampleAt = time.Now()
 		if timer == nil {
 			timer = time.NewTimer(s.interval)
 		} else {
@@ -136,9 +176,6 @@ func (s *Service) loop() {
 		}
 		select {
 		case <-s.ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case <-s.wake:
 			if !timer.Stop() {
@@ -160,10 +197,15 @@ func (s *Service) publishOnce() {
 		return
 	}
 
+	now := time.Now()
 	s.mu.Lock()
-	s.last = &snapshot
+	if len(s.subs) > 0 {
+		s.last = &snapshot
+		s.lastAt = now
+		s.lastIncludeTop = includeTop
+	}
 	for _, sub := range s.subs {
-		filtered := FilterSnapshot(snapshot, sub.scope.raw)
+		filtered := FilterSnapshotByScope(snapshot, sub.scope)
 		select {
 		case sub.ch <- filtered:
 		default:

@@ -210,7 +210,11 @@ func takeQuoted(value string) (string, string, error) {
 		return "", value, fmt.Errorf("缺少引号字段")
 	}
 	for i := 1; i < len(value); i++ {
-		if value[i] == '"' && value[i-1] != '\\' {
+		if value[i] == '\\' {
+			i++
+			continue
+		}
+		if value[i] == '"' {
 			return value[1:i], value[i+1:], nil
 		}
 	}
@@ -255,20 +259,55 @@ func missingGroups(re *regexp.Regexp, required []string) []string {
 }
 
 func markEntryAnomaly(entry *Entry) {
-	path := strings.ToLower(entry.Path)
-	ua := strings.ToLower(entry.UserAgent)
 	if entry.Status >= 500 {
 		entry.IsAnomaly = true
 		entry.AnomalyReason = "5xx 响应"
 		return
 	}
-	if entry.Status == 404 && (strings.Contains(path, "/wp-") || strings.Contains(path, ".env") || strings.Contains(path, "phpmyadmin")) {
+	if entry.Status == 404 && (containsFoldASCII(entry.Path, "/wp-") || containsFoldASCII(entry.Path, ".env") || containsFoldASCII(entry.Path, "phpmyadmin")) {
 		entry.IsAnomaly = true
 		entry.AnomalyReason = "疑似扫描器路径"
 		return
 	}
-	if strings.Contains(ua, "sqlmap") || strings.Contains(ua, "nikto") || strings.Contains(ua, "masscan") {
+	if entry.UserAgent != "" && (containsFoldASCII(entry.UserAgent, "sqlmap") || containsFoldASCII(entry.UserAgent, "nikto") || containsFoldASCII(entry.UserAgent, "masscan")) {
 		entry.IsAnomaly = true
 		entry.AnomalyReason = "异常 UA"
 	}
+}
+
+// containsFoldASCII 零分配检查 s 是否包含全小写 ASCII 子串 subLower。
+func containsFoldASCII(s, subLower string) bool {
+	n := len(subLower)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := subLower[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != subLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }

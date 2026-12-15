@@ -29,6 +29,9 @@ func (s *Server) setupRoutes() {
 
 	s.router.Route("/api/v1/{gateSecret}", func(r chi.Router) {
 		r.Use(middleware.GateSecretValidator(s.GateSecretToken))
+		r.Use(middleware.Authenticate(s.authSvc))
+		r.Use(middleware.CSRFProtect())
+		r.Use(s.guardUpdateWrites)
 		// Setup（无需认证，有独立限流）
 		r.With(middleware.LoginRateLimitMiddleware(s.setupLimiter)).Post("/setup/admin", s.handleSetupAdmin)
 
@@ -322,6 +325,15 @@ func (s *Server) setupStaticFiles() {
 		fileServer.ServeHTTP(w, r)
 	}))
 
+	authSPA := middleware.Authenticate(s.authSvc)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if middleware.GetSession(r.Context()) == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		serveInjectedIndex(w, loadIndex, s.CurrentLoginPath())
+	}))
+
 	s.router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 
@@ -336,13 +348,13 @@ func (s *Server) setupStaticFiles() {
 			return
 		}
 
-		if middleware.GetSession(r.Context()) == nil && path != s.CurrentLoginPath() {
-			http.NotFound(w, r)
+		if path == s.CurrentLoginPath() {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			serveInjectedIndex(w, loadIndex, s.CurrentLoginPath())
 			return
 		}
 
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		serveInjectedIndex(w, loadIndex, s.CurrentLoginPath())
+		authSPA.ServeHTTP(w, r)
 	})
 }
 

@@ -93,23 +93,15 @@ func (svc *Service) SaveNginxConf(ctx context.Context, req *SaveNginxConfRequest
 		return nil, err
 	}
 
-	if req.ExpectedHash != "" {
-		_, currentHash, err := svc.agent.ReadFile(ctx, confPath)
-		if err != nil {
-			return nil, app.NewAppError(app.ErrAgentUnavailable, "读取 nginx.conf 失败: "+err.Error(), nil)
-		}
-		if currentHash != req.ExpectedHash {
-			return nil, app.NewAppError(app.ErrConfigDrifted, "配置文件已被外部修改，请刷新后重试", nil)
-		}
-	}
-
 	newHash := nginx.HashContent([]byte(req.Content))
 
 	opID := app.NewOperationID()
 	_ = svc.opRepo.Create(nginxchange.Pending(opID, "nginx.save_conf", "system", "nginx_conf", requestID, "保存 nginx.conf 配置"))
 
+	change := nginxchange.Write(confPath, []byte(req.Content), 0644)
+	change.ExpectedHash = req.ExpectedHash
 	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
-		nginxchange.Write(confPath, []byte(req.Content), 0644),
+		change,
 	}, true, "保存 nginx.conf 失败: "); err != nil {
 		return nil, err
 	}
@@ -171,7 +163,7 @@ func (svc *Service) SaveNginxParameters(ctx context.Context, req *SaveNginxParam
 		return nil, err
 	}
 
-	content, _, err := svc.agent.ReadFile(ctx, confPath)
+	content, currentHash, err := svc.agent.ReadFile(ctx, confPath)
 	if err != nil {
 		return nil, app.NewAppError(app.ErrAgentUnavailable, "读取 nginx.conf 失败: "+err.Error(), nil)
 	}
@@ -184,8 +176,10 @@ func (svc *Service) SaveNginxParameters(ctx context.Context, req *SaveNginxParam
 	opID := app.NewOperationID()
 	_ = svc.opRepo.Create(nginxchange.Pending(opID, "nginx.save_parameters", "system", "nginx_parameters", requestID, "修改 Nginx 常用参数"))
 
+	change := nginxchange.Write(confPath, []byte(newContent), 0644)
+	change.ExpectedHash = currentHash
 	if err := nginxchange.Apply(ctx, svc.agent, svc.opRepo, opID, []agentclient.FileChangeRequest{
-		nginxchange.Write(confPath, []byte(newContent), 0644),
+		change,
 	}, true, "保存参数失败: "); err != nil {
 		return nil, err
 	}
