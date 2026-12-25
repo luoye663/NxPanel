@@ -5,6 +5,7 @@ import {
   compress,
   copyFiles,
   extract,
+  extractFileBatch,
   getArchiveUrl,
   getDownloadUrl,
   globalChmod,
@@ -25,6 +26,7 @@ import {
   listFiles,
   mkdir,
   moveFile,
+  moveFileBatch,
   removeFiles,
   uploadFile,
   writeFile,
@@ -41,6 +43,8 @@ export interface FileApiBridge {
   mkdir: (path: string) => Promise<unknown>
   remove: (paths: string[]) => Promise<unknown>
   move: (source: string, destination: string) => Promise<unknown>
+  moveBatch: (paths: string[], destDir: string, overwrite: boolean, signal: AbortSignal) => ReturnType<typeof moveFileBatch>
+  extractBatch: (paths: string[], destDir: string, signal: AbortSignal) => ReturnType<typeof extractFileBatch>
   copy: (paths: string[], destDir: string) => Promise<unknown>
   chmod: (path: string, mode: string, recursive: boolean) => Promise<unknown>
   chown: (path: string, owner: string, group: string, recursive: boolean) => Promise<unknown>
@@ -54,10 +58,15 @@ export interface FileApiBridge {
 export function useFileApi(siteId?: string): FileApiBridge {
   return useMemo(() => {
     const isGlobal = !siteId
+    const batches = {
+      moveBatch: (paths: string[], dir: string, overwrite: boolean, signal: AbortSignal) => moveFileBatch(siteId, paths, dir, overwrite, signal),
+      extractBatch: (paths: string[], dir: string, signal: AbortSignal) => extractFileBatch(siteId, paths, dir, signal),
+    }
 
     // 同一个文件管理器同时服务全局文件页和站点详情文件页，所有 API 差异集中在这里。
     if (isGlobal) {
       return {
+        ...batches,
         isGlobal,
         list: globalListFiles,
         read: globalReadFile,
@@ -78,6 +87,7 @@ export function useFileApi(siteId?: string): FileApiBridge {
     }
 
     return {
+      ...batches,
       isGlobal,
       list: (path: string) => listFiles(siteId, path),
       read: (path: string) => readFile(siteId, path),

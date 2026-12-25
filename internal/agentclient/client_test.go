@@ -49,6 +49,24 @@ func TestClientCloseIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestFileBatchRejectsUnconfirmedResults(t *testing.T) {
+	for _, data := range []string{
+		`{"results":[]}`,
+		`{"results":[{"path":"/other","status":"success","destination":"/target/other"}]}`,
+		`{"results":[{"path":"/source","status":"success"}]}`,
+		`{"results":[{"path":"/source","status":"unknown"}]}`,
+	} {
+		client := &Client{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			body := `{"ok":true,"data":` + data + `}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+		req := FilesMoveBatchRequest{FilesBatchRequest: FilesBatchRequest{Paths: []string{"/source"}, DestDir: "/target"}}
+		if _, err := client.FilesMoveBatch(t.Context(), req); err == nil {
+			t.Fatalf("accepted unconfirmed result %s", data)
+		}
+	}
+}
+
 func TestAccessAnalysisScanDirectBoundedEnvelopeDecode(t *testing.T) {
 	want := accessanalysis.AgentScanResponse{ScannedLines: 7, Paths: []accessanalysis.PathStat{{Date: "2026-07-26", Path: "/ok", Requests: 3, LastSeenAt: "2026-07-26T01:02:03Z"}}}
 	data, err := json.Marshal(want)
