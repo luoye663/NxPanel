@@ -10,6 +10,29 @@ export interface FileWriteResponse {
   success: boolean
 }
 
+export interface FileBatchItem {
+  path: string
+  status: 'success' | 'conflict' | 'failed' | 'partial'
+  destination?: string
+  error?: string
+}
+
+interface FileBatchResponse {
+  results: FileBatchItem[]
+}
+
+function filesPrefix(siteId?: string) {
+  return siteId ? `/sites/${siteId}/files` : '/files'
+}
+
+export function moveFileBatch(siteId: string | undefined, paths: string[], destDir: string, overwrite: boolean, signal: AbortSignal) {
+  return post<FileBatchResponse>(`${filesPrefix(siteId)}/move-batch`, { paths, dest_dir: destDir, overwrite }, { signal })
+}
+
+export function extractFileBatch(siteId: string | undefined, paths: string[], destDir: string, signal: AbortSignal) {
+  return post<FileBatchResponse>(`${filesPrefix(siteId)}/extract-batch`, { paths, dest_dir: destDir }, { signal, timeout: 330_000 })
+}
+
 export interface FileUploadResponse {
   success: boolean
   path: string

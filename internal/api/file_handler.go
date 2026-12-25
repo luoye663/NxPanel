@@ -399,6 +399,10 @@ func fileAuditArrow(siteID string) string {
 
 // 只记录路径、权限等元信息，避免将文件内容写入审计。
 func (s *Server) recordFileOperation(r *http.Request, action, detail string) {
+	s.recordFileResult(r, action, detail, "success")
+}
+
+func (s *Server) recordFileResult(r *http.Request, action, detail, status string) {
 	if s.opRepo == nil {
 		return
 	}
@@ -412,7 +416,7 @@ func (s *Server) recordFileOperation(r *http.Request, action, detail string) {
 		Action:     action,
 		TargetType: targetType,
 		TargetID:   targetID,
-		Status:     "success",
+		Status:     status,
 		RequestID:  middleware.GetRequestID(r.Context()),
 		Message:    detail,
 	}

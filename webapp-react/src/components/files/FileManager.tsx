@@ -5,6 +5,7 @@ import { IconAlertTriangle } from '@tabler/icons-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FileEntry } from '@/api/types'
 import { ErrorAlert } from '@/components/common/ErrorAlert'
+import { FileBatchModal } from '@/components/files/FileBatchModal'
 import { FileCompressModal } from '@/components/files/FileCompressModal'
 import { FileEditorPanel } from '@/components/files/FileEditorPanel'
 import { FileExtractModal } from '@/components/files/FileExtractModal'
@@ -15,12 +16,13 @@ import { FileToolbar } from '@/components/files/FileToolbar'
 import { ImagePreviewModal } from '@/components/files/ImagePreviewModal'
 import { UploadProgressModal } from '@/components/files/UploadProgressModal'
 import { useFileApi } from '@/hooks/useFileApi'
+import { useFileBatch } from '@/hooks/useFileBatch'
 import { useFileClipboard } from '@/hooks/useFileClipboard'
 import { useFileSelection } from '@/hooks/useFileSelection'
 import { useUploadQueue } from '@/hooks/useUploadQueue'
 import { confirmDanger } from '@/utils/confirm'
 import { showErrorModal } from '@/utils/errorModal'
-import { getFileCategory, FileCategory } from '@/utils/fileType'
+import { archiveDirectoryName, getFileCategory, FileCategory, isExtractableArchive } from '@/utils/fileType'
 import { notifySuccess, notifyWarning } from '@/utils/notify'
 
 interface FileManagerProps {
@@ -64,7 +66,7 @@ interface CompressState {
 }
 
 interface ExtractState {
-  archivePath: string
+  archivePaths: string[]
   destDir: string
   submitting: boolean
 }
@@ -127,6 +129,7 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const selection = useFileSelection()
   const clipboard = useFileClipboard()
+  const batch = useFileBatch(fileApi, siteId, clipboard, selection.clear)
   const uploadQueue = useUploadQueue()
   const editorFullScreen = useMediaQuery('(max-width: 48rem)')
   const lastReportedPath = useRef('')
@@ -154,7 +157,8 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
   const entries = useMemo(() => (listQuery.data?.entries || []).slice().sort(sortEntries), [listQuery.data?.entries])
   const entriesByName = useMemo(() => new Map(entries.map((entry) => [entry.name, entry] as const)), [entries])
   const selectedEntries = useMemo(() => selection.selected.map((name) => entriesByName.get(name)).filter((entry): entry is FileEntry => Boolean(entry)), [entriesByName, selection.selected])
-  const selectedPaths = selectedEntries.map((entry) => joinPath(currentPath, entry.name))
+  const selectedPaths = useMemo(() => selectedEntries.map((entry) => joinPath(currentPath, entry.name)), [selectedEntries, currentPath])
+  const canExtract = selectedEntries.length > 0 && selectedEntries.every((entry) => !entry.is_dir && isExtractableArchive(entry.name))
   const largeDirectory = entries.length > 1000
   const effectiveAllowedRoots = useMemo(() => {
     const roots = (allowedRoots && allowedRoots.length > 0 ? allowedRoots : [rootPath])
@@ -292,33 +296,19 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
       return
     }
     if (mode === 'copy') clipboard.copy(selectedPaths, currentPath)
-    else clipboard.cut(selectedPaths, currentPath)
+    else clipboard.cut(selectedPaths, currentPath, new Set(selectedPaths.filter((_, index) => selectedEntries[index].is_dir)))
     notifySuccess({ message: mode === 'copy' ? `已复制 ${selectedPaths.length} 个项目到剪贴板` : `已剪切 ${selectedPaths.length} 个项目到剪贴板` })
   }
 
   async function handlePaste() {
     if (!clipboard.clipboard) return
-    const { mode, paths, sourceDir } = clipboard.clipboard
-    if (sourceDir === currentPath && mode === 'copy') {
+    const { mode, paths, sourceDir, directories } = clipboard.clipboard
+    if (sourceDir === currentPath) {
       notifyWarning({ message: '源目录和目标目录相同，请导航到其他目录后粘贴' })
       return
     }
 
-    try {
-      if (mode === 'copy') {
-        await fileApi.copy(paths, currentPath)
-      } else {
-        for (const source of paths) {
-          const fileName = source.split('/').pop()
-          if (fileName) await fileApi.move(source, joinPath(currentPath, fileName))
-        }
-      }
-      clipboard.clearClipboard()
-      notifySuccess({ message: mode === 'copy' ? '粘贴完成' : '移动完成' })
-      await refresh()
-    } catch (error) {
-      showErrorModal(error, mode === 'copy' ? '复制失败' : '移动失败')
-    }
+    await batch.start({ kind: mode === 'cut' ? 'move' : 'copy', paths, sourceDir, destDir: currentPath, directories })
   }
 
   function openPermission(entry?: FileEntry) {
@@ -383,19 +373,29 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
 
   function openExtract(entry: FileEntry) {
     const archivePath = joinPath(currentPath, entry.name)
-    const baseName = entry.name.replace(/\.(tar\.gz|tgz|zip|tar)$/i, '')
-    setExtractState({ archivePath, destDir: joinPath(currentPath, baseName), submitting: false })
+    setExtractState({ archivePaths: [archivePath], destDir: joinPath(currentPath, archiveDirectoryName(entry.name)), submitting: false })
+  }
+
+  function openArchiveAction() {
+    if (!canExtract) return openCompress()
+    if (selectedEntries.length === 1) return openExtract(selectedEntries[0])
+    setExtractState({ archivePaths: selectedPaths, destDir: currentPath, submitting: false })
   }
 
   async function submitExtract() {
     if (!extractState) return
-    if (!extractState.archivePath || !extractState.destDir) {
+    if (!extractState.archivePaths.length || !extractState.destDir.trim()) {
       notifyWarning({ message: '参数不完整' })
+      return
+    }
+    if (extractState.archivePaths.length > 1) {
+      setExtractState(null)
+      await batch.start({ kind: 'extract', paths: extractState.archivePaths, sourceDir: currentPath, destDir: extractState.destDir })
       return
     }
     setExtractState({ ...extractState, submitting: true })
     try {
-      await fileApi.extract(extractState.archivePath, extractState.destDir)
+      await fileApi.extract(extractState.archivePaths[0], extractState.destDir)
       notifySuccess({ message: '解压完成' })
       setExtractState(null)
       await refresh()
@@ -409,7 +409,7 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
     <Stack gap="sm" className="fileManagerShell">
       <input ref={uploadInputRef} type="file" multiple hidden onChange={handleUploadChange} />
       <FileToolbar
-        selectedCount={selection.selected.length}
+        selectedCount={selectedEntries.length}
         clipboard={clipboard.clipboard}
         loading={listQuery.isFetching}
         onNewFile={() => openPrompt('file')}
@@ -420,7 +420,8 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
         onCut={() => handleCopy('cut')}
         onPaste={handlePaste}
         onPermission={() => openPermission()}
-        onCompress={openCompress}
+        canExtract={canExtract}
+        onArchive={openArchiveAction}
         onClearClipboard={clipboard.clearClipboard}
         onDeleteSelected={() => deleteEntries(selectedPaths, `确定删除选中的 ${selectedPaths.length} 个项目？此操作不可恢复。`)}
         onRefresh={refresh}
@@ -459,6 +460,8 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
           </Group>
         </Stack>
       </Modal>
+
+      <FileBatchModal {...batch} />
 
       <UploadProgressModal
         opened={uploadQueue.opened}
@@ -505,7 +508,7 @@ export function FileManager({ siteId, rootPath, allowedRoots, lockRoot, initialP
 
       <FileExtractModal
         opened={Boolean(extractState)}
-        archivePath={extractState?.archivePath || ''}
+        archivePaths={extractState?.archivePaths || []}
         destDir={extractState?.destDir || ''}
         submitting={extractState?.submitting}
         onDestDirChange={(destDir) => setExtractState((current) => current ? { ...current, destDir } : current)}

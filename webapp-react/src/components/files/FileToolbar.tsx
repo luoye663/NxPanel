@@ -14,13 +14,15 @@ interface FileToolbarProps {
   onCut: () => void
   onPaste: () => void
   onPermission: () => void
-  onCompress: () => void
+  canExtract: boolean
+  onArchive: () => void
   onClearClipboard: () => void
   onDeleteSelected: () => void
   onRefresh: () => void
 }
 
-export function FileToolbar({ selectedCount, clipboard, loading, onNewFile, onNewDir, onUpload, onDownload, onCopy, onCut, onPaste, onPermission, onCompress, onClearClipboard, onDeleteSelected, onRefresh }: FileToolbarProps) {
+export function FileToolbar({ selectedCount, clipboard, loading, onNewFile, onNewDir, onUpload, onDownload, onCopy, onCut, onPaste, onPermission, canExtract, onArchive, onClearClipboard, onDeleteSelected, onRefresh }: FileToolbarProps) {
+  const archiveLabel = canExtract ? (selectedCount > 1 ? '批量解压' : '解压') : '压缩'
   return (
     <Group justify="space-between" align="center" gap="sm" className="fileToolbar">
       <Group gap="xs">
@@ -35,7 +37,7 @@ export function FileToolbar({ selectedCount, clipboard, loading, onNewFile, onNe
         {selectedCount > 0 ? <Button variant="light" leftSection={<IconCopy size={16} />} onClick={onCopy}>复制</Button> : null}
         {selectedCount > 0 ? <Button variant="light" leftSection={<IconScissors size={16} />} onClick={onCut}>剪切</Button> : null}
         {selectedCount > 0 ? <Button variant="light" leftSection={<IconKey size={16} />} onClick={onPermission}>权限</Button> : null}
-        {selectedCount > 0 ? <Button variant="light" leftSection={<IconArchive size={16} />} onClick={onCompress}>压缩</Button> : null}
+        {selectedCount > 0 ? <Button variant="light" leftSection={<IconArchive size={16} />} onClick={onArchive}>{archiveLabel}</Button> : null}
         {selectedCount > 0 ? <Button color="red" variant="light" leftSection={<IconTrash size={16} />} onClick={onDeleteSelected}>删除</Button> : null}
         {clipboard ? <Button variant="outline" leftSection={<IconClipboard size={16} />} onClick={onPaste}>粘贴到当前目录 ({clipboard.paths.length})</Button> : null}
         {clipboard ? <Button variant="subtle" leftSection={<IconX size={16} />} onClick={onClearClipboard}>清空剪贴板</Button> : null}

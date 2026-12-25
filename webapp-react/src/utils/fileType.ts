@@ -159,8 +159,16 @@ export function isImageFile(filename: string): boolean {
   return getFileCategory(filename) === FileCategory.Image
 }
 
-export function isArchiveFile(filename: string): boolean {
-  return getFileCategory(filename) === FileCategory.Archive || /\.(tar\.gz)$/i.test(filename)
+// 归档分类也包括 RAR、7z 等仅可下载的格式。所有解压入口共用这一组后缀。
+const extractableSuffix = /\.(tar\.gz|tgz|zip|tar)$/i
+
+export function isExtractableArchive(filename: string): boolean {
+  const stem = archiveDirectoryName(filename)
+  return stem !== filename && stem !== '' && stem !== '.' && stem !== '..'
+}
+
+export function archiveDirectoryName(filename: string): string {
+  return filename.replace(extractableSuffix, '')
 }
 
 export function getCodeEditorLanguage(filename: string): CodeEditorLanguage {

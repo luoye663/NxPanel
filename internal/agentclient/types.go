@@ -221,6 +221,10 @@ type FilesExtractRequest = agentproto.FilesExtractRequest
 // FilesCopyRequest 批量复制请求
 type FilesCopyRequest = agentproto.FilesCopyRequest
 
+type FilesBatchRequest = agentproto.FilesBatchRequest
+type FilesMoveBatchRequest = agentproto.FilesMoveBatchRequest
+type FilesBatchResponse = agentproto.FilesBatchResponse
+
 // NginxDumpRequest nginx -T 输出请求
 type NginxDumpRequest struct{}
 

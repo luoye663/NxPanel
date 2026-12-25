@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/luoye663/nxpanel/internal/accessanalysis"
+	"github.com/luoye663/nxpanel/internal/agentproto"
 )
 
 const (
@@ -425,6 +426,46 @@ func (c *Client) FilesMove(ctx context.Context, source, dest string) error {
 	}, "移动文件")
 }
 
+func (c *Client) FilesMoveBatch(ctx context.Context, req FilesMoveBatchRequest) (*FilesBatchResponse, error) {
+	result, err := postResult[FilesBatchResponse](ctx, c, "/internal/v1/files/move-batch", req, "批量移动", "解析批量移动响应失败")
+	return checkFileBatch(result, err, req.Paths, true)
+}
+
+func (c *Client) FilesExtractBatch(ctx context.Context, req FilesBatchRequest) (*FilesBatchResponse, error) {
+	result, err := postResultWithTimeout[FilesBatchResponse](ctx, c, defaultLongRPCTimeout, "/internal/v1/files/extract-batch", req, "批量解压", "解析批量解压响应失败")
+	return checkFileBatch(result, err, req.Paths, false)
+}
+
+// 逐项结果决定哪些源文件可从剪贴板移除，不接受缺项、错序或无效状态。
+func checkFileBatch(result *FilesBatchResponse, err error, paths []string, move bool) (*FilesBatchResponse, error) {
+	if err != nil {
+		return nil, err
+	}
+	invalid := errors.New("Agent 批量操作结果不完整，请核实文件状态")
+	if result == nil || len(result.Results) != len(paths) {
+		return nil, invalid
+	}
+	for i, item := range result.Results {
+		if item.Path != paths[i] {
+			return nil, invalid
+		}
+		switch item.Status {
+		case agentproto.FileSuccess:
+			if item.Destination == "" {
+				return nil, invalid
+			}
+		case agentproto.FileFailed:
+		case agentproto.FileConflict, agentproto.FilePartial:
+			if !move {
+				return nil, invalid
+			}
+		default:
+			return nil, invalid
+		}
+	}
+	return result, nil
+}
+
 // FilesCopy 批量复制文件/目录到目标目录
 //
 // POST /internal/v1/files/copy
@@ -812,6 +853,9 @@ func (c *Client) postJSONRaw(ctx context.Context, path string, in any, out any) 
 		return fmt.Errorf("agent 返回 HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
 
+	if path == "/internal/v1/files/move-batch" || path == "/internal/v1/files/extract-batch" {
+		return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 

@@ -925,17 +925,9 @@ func (s *Server) handleFilesExtract(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, http.StatusBadRequest, "压缩包路径与解压目录不能重叠")
 		return
 	}
-	ext := strings.ToLower(filepath.Ext(archivePath))
 	ctx, cancel := context.WithTimeout(r.Context(), s.archiveLimits().timeout)
 	defer cancel()
-	switch ext {
-	case ".zip":
-		err = extractZipWithLimits(ctx, s.getPolicy(), archivePath, destDir, s.archiveLimits())
-	case ".tar":
-		err = extractTarWithLimits(ctx, s.getPolicy(), archivePath, destDir, false, s.archiveLimits())
-	case ".gz", ".tgz":
-		err = extractTarWithLimits(ctx, s.getPolicy(), archivePath, destDir, true, s.archiveLimits())
-	default:
+	if err = s.extractFile(ctx, s.getPolicy(), archivePath, destDir, s.archiveLimits()); errors.Is(err, errArchiveFormat) {
 		writeAgentError(w, http.StatusBadRequest, "不支持的压缩格式，仅支持 zip / tar / tar.gz")
 		return
 	}
@@ -943,17 +935,6 @@ func (s *Server) handleFilesExtract(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeAgentError(w, http.StatusInternalServerError, "解压失败: "+err.Error())
 		return
-	}
-
-	// 将解压目录及所有文件设为 web 所有者
-	if isWebRoot(destDir, s.cfg.Nginx.AllowedRootPrefixes) {
-		filepath.Walk(destDir, func(fp string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			s.applyWebOwner(fp)
-			return nil
-		})
 	}
 
 	slog.Info("解压完成", "archive", archivePath, "dest", destDir)
